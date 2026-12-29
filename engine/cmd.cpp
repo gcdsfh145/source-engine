@@ -668,6 +668,28 @@ void Cmd_Exec_f( const CCommand &args )
 		if ( *pszLine == '#' || *pszLine == '\0' )
 			continue;
 
+		// Config files saved by the 20th Anniversary build may set
+		// development-only convars such as cl_thirdperson, sv_backspeed and
+		// mat_spewalloc.  Don't report those as unknown commands when they are
+		// present in the cvar table (they are intentionally hidden).
+		if ( *pszLine )
+		{
+			char szCmdName[256];
+			int nCmdLen = 0;
+			while ( pszLine[nCmdLen] && pszLine[nCmdLen] > ' ' && nCmdLen < (int)sizeof( szCmdName ) - 1 )
+			{
+				szCmdName[nCmdLen] = pszLine[nCmdLen];
+				++nCmdLen;
+			}
+			szCmdName[nCmdLen] = '\0';
+			if ( nCmdLen > 0 && !g_pCVar->FindCommandBase( szCmdName ) )
+			{
+				ConVar *pDevOnly = g_pCVar->FindVar( szCmdName );
+				if ( pDevOnly && pDevOnly->IsFlagSet( FCVAR_DEVELOPMENTONLY ) )
+					continue;
+			}
+		}
+
 		Cbuf_InsertText( com_token );
 
 		// Execute all commands provoked by the current line read from the file

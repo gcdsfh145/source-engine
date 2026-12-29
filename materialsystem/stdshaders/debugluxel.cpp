@@ -38,6 +38,14 @@ BEGIN_SHADER_FLAGS( DebugLuxels, "Help for DebugLuxels", SHADER_NOT_EDITABLE )
 		LoadTexture( BASETEXTURE );
 	}
 
+	SHADER_FALLBACK
+	{
+		// The debugluxel_*.vcs shaders are not shipped with the legacy or
+		// 20th Anniversary data.  Fall back to the unlit shader so the
+		// debug material can still be created without failing to load.
+		return "UnlitGeneric";
+	}
+
 	SHADER_DRAW
 	{
 		SHADOW_STATE
