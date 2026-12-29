@@ -70,8 +70,18 @@ int CArms::FindWeaponSequence( CBaseViewModel *pWeaponVM )
 bool CArms::ShouldDraw()
 {
 	C_BasePlayer *pLocal = C_BasePlayer::GetLocalPlayer();
-	if ( pLocal && !pLocal->IsAlive() )
-		return false;
+	if ( pLocal )
+	{
+		if ( !pLocal->IsAlive() )
+			return false;
+
+		// Don't draw the first-person arms while the player is driving a
+		// vehicle or has the weapon/HUD hidden (e.g. enter-vehicle holster).
+		if ( pLocal->IsInAVehicle() )
+			return false;
+		if ( pLocal->m_Local.m_iHideHUD & ( HIDEHUD_WEAPONSELECTION | HIDEHUD_INVEHICLE ) )
+			return false;
+	}
 
 	bool bRet = BaseClass::ShouldDraw();
 
@@ -94,14 +104,26 @@ int CArms::DrawModel( int flags )
 		if ( pLp )
 		{
 			C_BaseViewModel *pWeaponVM = pLp->GetViewModel( 0 );
-			if ( pWeaponVM && GetMoveParent() != pWeaponVM )
+			// Only bone-merge when the weapon viewmodel actually has a weapon.
+			// For weapons without a matching world/viewmodel bone layout (e.g.
+			// the SMG when its viewmodel is hidden in a vehicle) the merge can
+			// leave an orphaned hand mesh attached to the last parent.
+			if ( pWeaponVM && pWeaponVM->GetOwningWeapon() )
 			{
-				SetParent( pWeaponVM );
-				SetLocalOrigin( vec3_origin );
-				SetLocalAngles( vec3_angle );
-				AddEffects( EF_BONEMERGE );
-				// Force the merge cache to rebuild for this model.
-				InvalidateBoneCache();
+				if ( GetMoveParent() != pWeaponVM )
+				{
+					SetParent( pWeaponVM );
+					SetLocalOrigin( vec3_origin );
+					SetLocalAngles( vec3_angle );
+					AddEffects( EF_BONEMERGE );
+					// Force the merge cache to rebuild for this model.
+					InvalidateBoneCache();
+				}
+			}
+			else if ( GetMoveParent() )
+			{
+				SetParent( NULL );
+				RemoveEffects( EF_BONEMERGE );
 			}
 		}
 		CMatRenderContextPtr pRenderContext( materials );
