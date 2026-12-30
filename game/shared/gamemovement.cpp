@@ -1014,6 +1014,11 @@ void CGameMovement::CheckParameters( void )
 	if ( sv_speedinf.GetBool() )
 		return;
 
+	// Preserve the airborne horizontal boost from CheckJumpButton; without
+	// this the next tick caps it to walking speed when no move input is held.
+	if ( mv->m_vecVelocity.z > 1.0f )
+		return;
+
 	if ( flCurrentSpeed > spd )
 	{
 		float flScale = spd / flCurrentSpeed;
