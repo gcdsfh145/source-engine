@@ -39,17 +39,6 @@ This project is using waf buildsystem. If you have waf-related questions look ht
 # How to Build?
 - [Building instructions(EN)](https://github.com/nillerusr/source-engine/wiki/Source-Engine-(EN))
 - [Building instructions(RU)](https://github.com/nillerusr/source-engine/wiki/Source-Engine-(RU))
-- Android arm64 CMake build: run `bash ./build_cmake.sh`; outputs are written to `android_build/`.
-
-# Half-Life 2 20th Anniversary Compatibility
-The Android arm64 CMake build supports both legacy Half-Life 2 data and the 20th Anniversary data directory:
-
-- Legacy data: `srceng/legacy/`
-- 20th Anniversary data: `srceng/modern/`
-
-Compatibility work includes shader combo fallback for the rebuilt 20th Anniversary shaders, `#` comment and development-only ConVar handling in config files, Strider skill ConVars, fallback weapon scripts, `info_ladder` entity support, and the `debugluxel` shader fallback to `UnlitGeneric`. HDR rendering behavior is preserved.
-
-Recent Android fixes also hide the persistent arms viewmodel inside vehicles, limit DXVK feature probing on Vulkan 1.0/1.1 drivers, preserve horizontal speed while airborne, and avoid invalid bonemerge attachment for vehicle viewmodels.
 
 # Support me
 BTC: `bc1qnjq92jj9uqjtafcx2zvnwd48q89hgtd6w8a6na`
