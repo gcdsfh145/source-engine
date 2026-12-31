@@ -64,6 +64,7 @@ struct AuthSession
 {
 	bool active = false;
 	bool isQr = false;
+	bool hadRemoteInteraction = false;
 	uint64_t clientId = 0;
 	uint64_t steamId = 0;
 	std::string requestIdBase64;

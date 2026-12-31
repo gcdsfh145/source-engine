@@ -1916,9 +1916,11 @@ void CWorkshopDialog::StartQrLogin()
 		}
 
 		std::string lastUrl = sess.challengeUrl;
-		for ( int i = 0; i < 60 && !state->cancelAuthPoll.load(); ++i )
+		bool notifiedInteraction = false;
+		int consecutiveErrors = 0;
+		for ( int i = 0; i < 120 && !state->cancelAuthPoll.load(); ++i )
 		{
-			int waitSec = ( sess.pollIntervalSec >= 2 ) ? sess.pollIntervalSec : 3;
+			int waitSec = ( sess.pollIntervalSec >= 2 && sess.pollIntervalSec <= 5 ) ? sess.pollIntervalSec : 2;
 			for ( int s = 0; s < waitSec * 5 && !state->cancelAuthPoll.load(); ++s )
 			{
 				std::this_thread::sleep_for( std::chrono::milliseconds( 200 ) );
@@ -1929,15 +1931,32 @@ void CWorkshopDialog::StartQrLogin()
 			bool pending = true;
 			if ( !WorkshopSteam::PollAuthSession( sess, proxyCopy, auth, pending, err ) )
 			{
-				std::lock_guard<std::mutex> lock( state->mtx );
-				state->statusText = ( zh ? "扫码轮询出错: " : "QR poll error: " ) + err;
-				state->statusDirty = true;
-				break;
+				// Tolerate transient network hiccups when user switches to Steam Mobile App on Android
+				consecutiveErrors++;
+				if ( consecutiveErrors >= 12 )
+				{
+					std::lock_guard<std::mutex> lock( state->mtx );
+					state->statusText = ( zh ? "扫码轮询出错: " : "QR poll error: " ) + err;
+					state->statusDirty = true;
+					break;
+				}
+				continue;
 			}
+			consecutiveErrors = 0;
+
 			if ( sess.challengeUrl != lastUrl && !sess.challengeUrl.empty() )
 			{
 				lastUrl = sess.challengeUrl;
 				UpdateQrBitmap( lastUrl, zh ? "二维码已刷新，请扫码确认..." : "QR refreshed - scan with Steam App..." );
+			}
+			if ( sess.hadRemoteInteraction && !notifiedInteraction )
+			{
+				notifiedInteraction = true;
+				std::lock_guard<std::mutex> lock( state->mtx );
+				state->qrHint = zh ? "已扫码，请在手机 Steam App 中点击同意..." : "Scanned! Tap Approve in Steam Mobile App...";
+				state->qrDirty = true;
+				state->statusText = zh ? "检测到手机扫码，正在等待确认获取令牌..." : "Scan detected, waiting for approval token...";
+				state->statusDirty = true;
 			}
 			if ( !pending && auth.loggedIn )
 			{
@@ -1988,31 +2007,48 @@ void CWorkshopDialog::StartPasswordLogin()
 		{
 			std::lock_guard<std::mutex> lock( state->mtx );
 			state->activeAuthSession = sess;
-			if ( sess.requiredGuard == WorkshopSteam::kGuardDeviceCode )
+			if ( sess.requiredGuard == WorkshopSteam::kGuardDeviceConfirm )
+				state->statusText = zh ? "请在手机 Steam App 中点击「同意登录」（也可输入 5 位令牌码提交）..." : "Approve sign-in in Steam Mobile App (or enter 5-char Guard code)...";
+			else if ( sess.requiredGuard == WorkshopSteam::kGuardDeviceCode )
 				state->statusText = zh ? "请输入手机 Steam 令牌 5 位验证码后点击“提交验证码”。" : "Enter Steam Mobile Guard 5-char code and click Submit Code.";
 			else if ( sess.requiredGuard == WorkshopSteam::kGuardEmailCode )
 				state->statusText = zh ? "请输入邮箱 Steam 令牌验证码后点击“提交验证码”。" : "Enter Steam Guard Email code and click Submit Code.";
-			else if ( sess.requiredGuard == WorkshopSteam::kGuardDeviceConfirm )
-				state->statusText = zh ? "请在手机 Steam App 中点击确认登录（或输入令牌码提交）..." : "Approve sign-in in your Steam Mobile App (or submit Guard code)...";
 			else
 				state->statusText = zh ? "正在完成 Steam 登录..." : "Completing Steam login...";
 			state->statusDirty = true;
 		}
 
-		for ( int i = 0; i < 60 && !state->cancelAuthPoll.load(); ++i )
+		int consecutiveErrors = 0;
+		for ( int i = 0; i < 120 && !state->cancelAuthPoll.load(); ++i )
 		{
 			WorkshopSteam::SteamAuthState auth;
 			bool pending = true;
-			if ( WorkshopSteam::PollAuthSession( sess, proxyCopy, auth, pending, err ) && !pending && auth.loggedIn )
+			std::string pollErr;
+			if ( WorkshopSteam::PollAuthSession( sess, proxyCopy, auth, pending, pollErr ) )
 			{
-				std::lock_guard<std::mutex> lock( state->mtx );
-				state->pendingAuth = auth;
-				state->authSuccessPending = true;
-				state->statusText = ( zh ? "Steam 登录成功: " : "Steam login successful: " ) + auth.accountName;
-				state->statusDirty = true;
-				return;
+				consecutiveErrors = 0;
+				if ( !pending && auth.loggedIn )
+				{
+					std::lock_guard<std::mutex> lock( state->mtx );
+					state->pendingAuth = auth;
+					state->authSuccessPending = true;
+					state->statusText = ( zh ? "Steam 登录成功: " : "Steam login successful: " ) + auth.accountName;
+					state->statusDirty = true;
+					return;
+				}
 			}
-			for ( int s = 0; s < 15 && !state->cancelAuthPoll.load(); ++s )
+			else
+			{
+				consecutiveErrors++;
+				if ( consecutiveErrors >= 12 )
+				{
+					std::lock_guard<std::mutex> lock( state->mtx );
+					state->statusText = ( zh ? "等待登录确认出错: " : "Auth poll error: " ) + pollErr;
+					state->statusDirty = true;
+					return;
+				}
+			}
+			for ( int s = 0; s < 10 && !state->cancelAuthPoll.load(); ++s )
 			{
 				std::this_thread::sleep_for( std::chrono::milliseconds( 200 ) );
 			}

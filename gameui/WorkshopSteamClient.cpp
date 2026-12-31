@@ -1000,15 +1000,27 @@ bool BeginQrLogin(
 	std::string &outError )
 {
 	outSession = AuthSession();
+
+	// Build CAuthentication_BeginAuthSessionViaQR_Request as protobuf so Steam honors
+	// nested device_details.platform_type = 1 (SteamClient) and mints a persistent
+	// client refresh_token usable for Steam CM logon and SteamPipe downloads.
+	ProtoWriter devPw;
+	devPw.WriteString( 1, "HL2 Android SourceEngine" ); // device_friendly_name
+	devPw.WriteVarint( 2, 1 );                          // platform_type = SteamClient
+	devPw.WriteVarint( 3, 16 );                         // os_type = Linux
+
+	ProtoWriter reqPw;
+	reqPw.WriteString( 1, "HL2 Android SourceEngine" ); // device_friendly_name
+	reqPw.WriteVarint( 2, 1 );                          // platform_type = SteamClient
+	reqPw.WriteBytes( 3, devPw.Data().data(), devPw.Data().size() ); // device_details
+	reqPw.WriteString( 4, "Client" );                   // website_id
+
 	JsonValue root;
 	std::vector<std::pair<std::string, std::string>> fields = {
-		{ "device_friendly_name", "HL2 Android SourceEngine" },
-		{ "platform_type", "1" },
-		{ "persistence", "1" },
-		{ "website_id", "Client" },
+		{ "input_protobuf_encoded", Base64Encode( reqPw.Data().data(), reqPw.Data().size() ) },
 	};
 	if ( !SteamApiPostForm(
-		"https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaQR/v1/",
+		"https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaQR/v1/?format=json",
 		fields, proxy, root, outError ) )
 	{
 		return false;
@@ -1032,6 +1044,7 @@ bool BeginQrLogin(
 
 	outSession.active = true;
 	outSession.isQr = true;
+	outSession.hadRemoteInteraction = false;
 	outSession.clientId = cid->AsU64();
 	outSession.requestIdBase64 = rid->AsString();
 	outSession.challengeUrl = url->AsString();
@@ -1085,20 +1098,30 @@ bool BeginPasswordLogin(
 		return false;
 	std::string encPasswordB64 = Base64Encode( cipher.data(), cipher.size() );
 
-	// Step 3: BeginAuthSessionViaCredentials
+	// Step 3: BeginAuthSessionViaCredentials via protobuf so nested device_details
+	// sets platform_type = 1 (SteamClient) and persistence = 1 (Persistent).
+	ProtoWriter devPw;
+	devPw.WriteString( 1, "HL2 Android SourceEngine" ); // device_friendly_name
+	devPw.WriteVarint( 2, 1 );                          // platform_type = SteamClient
+	devPw.WriteVarint( 3, 16 );                         // os_type = Linux
+
+	ProtoWriter reqPw;
+	reqPw.WriteString( 1, "HL2 Android SourceEngine" ); // device_friendly_name
+	reqPw.WriteString( 2, username );                   // account_name
+	reqPw.WriteString( 3, encPasswordB64 );             // encrypted_password
+	reqPw.WriteVarint( 4, ParseU64( timestamp ) );      // encryption_timestamp
+	reqPw.WriteVarint( 5, 1 );                          // remember_login = true
+	reqPw.WriteVarint( 6, 1 );                          // platform_type = SteamClient
+	reqPw.WriteVarint( 7, 1 );                          // persistence = Persistent
+	reqPw.WriteString( 8, "Client" );                   // website_id
+	reqPw.WriteBytes( 9, devPw.Data().data(), devPw.Data().size() ); // device_details
+
 	JsonValue authRoot;
 	std::vector<std::pair<std::string, std::string>> fields = {
-		{ "account_name", username },
-		{ "encrypted_password", encPasswordB64 },
-		{ "encryption_timestamp", timestamp },
-		{ "remember_login", "true" },
-		{ "persistence", "1" },
-		{ "website_id", "Client" },
-		{ "device_friendly_name", "HL2 Android SourceEngine" },
-		{ "platform_type", "1" },
+		{ "input_protobuf_encoded", Base64Encode( reqPw.Data().data(), reqPw.Data().size() ) },
 	};
 	if ( !SteamApiPostForm(
-		"https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaCredentials/v1/",
+		"https://api.steampowered.com/IAuthenticationService/BeginAuthSessionViaCredentials/v1/?format=json",
 		fields, proxy, authRoot, outError ) )
 	{
 		return false;
@@ -1120,6 +1143,7 @@ bool BeginPasswordLogin(
 
 	outSession.active = true;
 	outSession.isQr = false;
+	outSession.hadRemoteInteraction = false;
 	outSession.clientId = cid->AsU64();
 	outSession.requestIdBase64 = rid->AsString();
 	outSession.accountName = username;
@@ -1130,8 +1154,12 @@ bool BeginPasswordLogin(
 		outSession.pollIntervalSec = ( sec >= 2 && sec <= 30 ) ? sec : 5;
 	}
 
-	// Inspect allowed_confirmations
+	// Inspect allowed_confirmations (prefer DeviceConfirm when mobile app approval is available,
+	// while still allowing the user to type a 5-char DeviceCode if they prefer).
 	outSession.requiredGuard = kGuardNone;
+	bool hasDeviceConfirm = false;
+	bool hasDeviceCode = false;
+	bool hasEmailCode = false;
 	if ( const JsonValue *confs = resp->Get( "allowed_confirmations" ) )
 	{
 		if ( confs->type == JsonValue::kArray )
@@ -1139,12 +1167,15 @@ bool BeginPasswordLogin(
 			for ( const auto &c : confs->arrVal )
 			{
 				int ctype = c.Get( "confirmation_type" ) ? (int)c.Get( "confirmation_type" )->AsI64() : 0;
-				if ( ctype == 3 ) { outSession.requiredGuard = kGuardDeviceCode; break; }
-				if ( ctype == 2 ) { outSession.requiredGuard = kGuardEmailCode; break; }
-				if ( ctype == 4 ) { outSession.requiredGuard = kGuardDeviceConfirm; }
+				if ( ctype == 4 ) hasDeviceConfirm = true;
+				else if ( ctype == 3 ) hasDeviceCode = true;
+				else if ( ctype == 2 ) hasEmailCode = true;
 			}
 		}
 	}
+	if ( hasDeviceConfirm ) outSession.requiredGuard = kGuardDeviceConfirm;
+	else if ( hasDeviceCode ) outSession.requiredGuard = kGuardDeviceCode;
+	else if ( hasEmailCode ) outSession.requiredGuard = kGuardEmailCode;
 
 	return true;
 }
@@ -1216,23 +1247,33 @@ bool PollAuthSession(
 	{
 		if ( newCid->AsU64() != 0 ) ioSession.clientId = newCid->AsU64();
 	}
+	if ( const JsonValue *hri = resp->Get( "had_remote_interaction" ) )
+	{
+		if ( hri->type == JsonValue::kBool && hri->boolVal )
+			ioSession.hadRemoteInteraction = true;
+	}
 
 	std::string refreshToken = resp->Get( "refresh_token" ) ? resp->Get( "refresh_token" )->AsString() : "";
 	std::string accessToken = resp->Get( "access_token" ) ? resp->Get( "access_token" )->AsString() : "";
-	if ( !refreshToken.empty() )
+	if ( !refreshToken.empty() || !accessToken.empty() )
 	{
 		outAuth.loggedIn = true;
 		outAuth.refreshToken = refreshToken;
 		outAuth.accessToken = accessToken;
 		outAuth.accountName = resp->Get( "account_name" ) ? resp->Get( "account_name" )->AsString() : ioSession.accountName;
 		outAuth.steamId = ioSession.steamId;
-		if ( outAuth.steamId == 0 )
+		if ( outAuth.steamId == 0 && !refreshToken.empty() )
 		{
 			outAuth.steamId = ExtractSteamIdFromJwt( refreshToken );
 		}
 		if ( outAuth.steamId == 0 && !accessToken.empty() )
 		{
 			outAuth.steamId = ExtractSteamIdFromJwt( accessToken );
+		}
+		if ( outAuth.accessToken.empty() && !outAuth.refreshToken.empty() && outAuth.steamId != 0 )
+		{
+			std::string refErr;
+			RefreshAccessToken( outAuth, proxy, refErr );
 		}
 		ioSession.active = false;
 		outStillPending = false;
@@ -1637,38 +1678,6 @@ static bool FetchCmWebSocketEndpoints(
 	return !outEndpoints.empty();
 }
 
-static bool FetchManifestRequestCodeViaHttp(
-	const SteamAuthState &auth,
-	uint32_t appId,
-	uint32_t depotId,
-	uint64_t manifestId,
-	const WorkshopJni::HttpProxyConfig &proxy,
-	uint64_t &outManifestRequestCode,
-	std::string &outError )
-{
-	outManifestRequestCode = 0;
-	std::string url = "https://api.steampowered.com/IContentServerDirectoryService/GetManifestRequestCode/v1/?app_id="
-		+ std::to_string( appId )
-		+ "&depot_id=" + std::to_string( depotId )
-		+ "&manifest_id=" + std::to_string( manifestId );
-	if ( !auth.accessToken.empty() )
-	{
-		url += "&access_token=" + UrlEncode( auth.accessToken );
-	}
-	JsonValue root;
-	if ( !SteamApiGetJson( url, proxy, root, outError ) )
-		return false;
-	const JsonValue *resp = root.Get( "response" );
-	if ( resp && resp->Get( "manifest_request_code" ) )
-	{
-		outManifestRequestCode = resp->Get( "manifest_request_code" )->AsU64();
-		if ( outManifestRequestCode != 0 )
-			return true;
-	}
-	outError = "HTTPS GetManifestRequestCode returned 0";
-	return false;
-}
-
 static bool TryCmLogonAndFetch(
 	const SteamAuthState &auth,
 	bool useAnonymous,
@@ -1852,6 +1861,10 @@ static bool TryCmLogonAndFetch(
 				{
 					if ( f.field == 1 ) outManifestRequestCode = f.varintVal;
 				}
+				if ( m.header.eresult != 0 && m.header.eresult != 1 )
+				{
+					outError = "Steam CM denied manifest request code (EResult=" + std::to_string( m.header.eresult ) + ")";
+				}
 				gotMrc = true;
 			}
 		}
@@ -1862,6 +1875,11 @@ static bool TryCmLogonAndFetch(
 	if ( !gotKey )
 	{
 		if ( outError.empty() ) outError = "Did not receive Depot decryption key from Steam CM";
+		return false;
+	}
+	if ( outManifestRequestCode == 0 )
+	{
+		if ( outError.empty() ) outError = "Steam CM returned empty manifest request code (login required)";
 		return false;
 	}
 	return true;
@@ -2052,44 +2070,21 @@ bool DownloadWorkshopItem(
 	uint64_t manifestCode = 0;
 	uint32_t cellId = 0;
 
-	// Fast path: if Depot 220 AES key is already cached, request manifest_request_code
-	// directly via HTTPS Web API without needing a Steam CM WebSocket logon at all!
-	bool gotManifestCodeViaHttp = false;
-	if ( hasCachedKey )
+	// Request manifest_request_code (and Depot 220 AES key if not yet cached) via Steam CM.
+	// Note: GetManifestRequestCode is a Steam CM RPC (not a public HTTP Web API endpoint),
+	// and SteamPipe CDN requires a valid manifest_request_code (otherwise returns HTTP 401).
+	Report( "Connecting to Steam CM...", 0, item.fileSize, 0, 0 );
+	std::string cmErr;
+	if ( !FetchDepotKeyAndManifestCodeViaCM(
+		ioAuth, !hasCachedKey, appId, depotId, item.hcontentFile, proxy, cancelFlag,
+		depotKey, manifestCode, cellId, cmErr ) )
 	{
-		Report( "Requesting manifest code (HTTPS)...", 0, item.fileSize, 0, 0 );
-		std::string httpMrcErr;
-		if ( FetchManifestRequestCodeViaHttp( ioAuth, appId, depotId, item.hcontentFile, proxy, manifestCode, httpMrcErr ) )
-		{
-			gotManifestCodeViaHttp = true;
-		}
-		else if ( ioAuth.loggedIn && !ioAuth.refreshToken.empty() )
-		{
-			std::string refErr;
-			if ( RefreshAccessToken( ioAuth, proxy, refErr )
-				&& FetchManifestRequestCodeViaHttp( ioAuth, appId, depotId, item.hcontentFile, proxy, manifestCode, httpMrcErr ) )
-			{
-				gotManifestCodeViaHttp = true;
-			}
-		}
+		outError = cmErr.empty() ? "Failed to obtain SteamPipe manifest code (please login to Steam in Tab 3)" : cmErr;
+		return false;
 	}
-
-	if ( !hasCachedKey || !gotManifestCodeViaHttp )
+	if ( !hasCachedKey && depotId == kHL2AppId )
 	{
-		Report( "Connecting to Steam CM...", 0, item.fileSize, 0, 0 );
-		if ( !FetchDepotKeyAndManifestCodeViaCM(
-			ioAuth, !hasCachedKey, appId, depotId, item.hcontentFile, proxy, cancelFlag,
-			depotKey, manifestCode, cellId, outError ) )
-		{
-			// If we already had the cached depot key, we can still try downloading the manifest without a code
-			if ( !hasCachedKey )
-				return false;
-			outError.clear();
-		}
-		else if ( !hasCachedKey && depotId == kHL2AppId )
-		{
-			ioAuth.cachedDepotKey220Hex = ToHexLower( depotKey, 32 );
-		}
+		ioAuth.cachedDepotKey220Hex = ToHexLower( depotKey, 32 );
 	}
 
 	if ( cancelFlag.load() ) { outError = "Cancelled"; return false; }
