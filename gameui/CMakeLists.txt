@@ -68,6 +68,11 @@ set(_SE_MOD_SOURCES
     TextEntryBox.cpp
     URLButton.cpp
     VGuiSystemModuleLoader.cpp
+    WorkshopDialog.cpp
+    WorkshopJniBridge.cpp
+    WorkshopManager.cpp
+    WorkshopSteamClient.cpp
+    WorkshopZstdDec.c
     gameui_util.cpp
     matchmaking/achievementsdialog.cpp
     matchmaking/basedialog.cpp

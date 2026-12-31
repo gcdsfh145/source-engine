@@ -27,6 +27,7 @@
 																
 #include "filesystem.h"
 #include "GameUI_Interface.h"
+#include "WorkshopManager.h"
 #include "Sys_Utils.h"
 #include "string.h"
 #include "tier0/icommandline.h"
@@ -135,6 +136,11 @@ static void AddMissingMenuLocalizations()
 	AddMissingMenuLocalization( "GameUI_GameMenu_LoadGame", L"Load Game" );
 	AddMissingMenuLocalization( "GameUI_GameMenu_Achievements", L"Achievements" );
 	AddMissingMenuLocalization( "GameUI_GameMenu_Options", L"Options" );
+	{
+		const char *envLang = getenv( "LANG" );
+		bool isZh = ( envLang && ( V_stristr( envLang, "zh" ) || V_stristr( envLang, "chinese" ) ) );
+		AddMissingMenuLocalization( "GameUI_GameMenu_Workshop", isZh ? L"创意工坊" : L"Workshop" );
+	}
 	AddMissingMenuLocalization( "GameUI_GameMenu_Quit", L"Quit" );
 }
 
@@ -202,6 +208,9 @@ void CGameUI::Initialize( CreateInterfaceFn factory )
 
 	// load mod info
 	ModInfo().LoadCurrentGameInfo();
+
+	// Initialize Android JNI bridge & auto-mount enabled HL2 Workshop mods
+	CWorkshopManager::Instance().InitializeAndMount();
 
 	// load localization file for kb_act.lst
 	g_pVGuiLocalize->AddFile( "Resource/valve_%language%.txt", "GAME", true );

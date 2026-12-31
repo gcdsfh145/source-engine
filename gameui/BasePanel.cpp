@@ -11,6 +11,7 @@
 
 #include "BasePanel.h"
 #include "LuaPluginManagerDialog.h"
+#include "WorkshopDialog.h"
 #include "EngineInterface.h"
 #include "VGuiSystemModuleLoader.h"
 
@@ -1000,6 +1001,7 @@ static const char *g_rgValidCommands[] =
 	"OpenCreateMultiplayerGameDialog",
 	"OpenChangeGameDialog",
 	"OpenLoadCommentaryDialog",
+	"OpenWorkshopDialog",
 	"Quit",
 	"QuitNoConfirm",
 	"ResumeGame",
@@ -1624,6 +1626,7 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 		menu->AddMenuItem("AntiM*dG*yButton", "#GameUI_GameMenu_FindServers", "OpenServerBrowser", this);
 
 	// loop through all the data adding items to the menu
+	bool bHasWorkshopItem = false;
 	for (KeyValues *dat = datafile->GetFirstSubKey(); dat != NULL; dat = dat->GetNextKey())
 	{
 		const char *label = dat->GetString("label", "<unknown>");
@@ -1634,9 +1637,16 @@ CGameMenu *CBasePanel::RecursiveLoadGameMenu(KeyValues *datafile)
 			|| !Q_stricmp( cmd, "engine bug" )) )
 			continue;
 
+		if ( cmd && ( !Q_stricmp( cmd, "OpenWorkshopDialog" ) || !Q_stricmp( cmd, "OpenWorkshop" ) || !Q_stricmp( cmd, "OpenSteamWorkshop" ) ) )
+			bHasWorkshopItem = true;
+
 		menu->AddMenuItem(name, label, cmd, this, dat);
 	}
 
+	if ( !bHasWorkshopItem )
+	{
+		menu->AddMenuItem( "Workshop", "#GameUI_GameMenu_Workshop", "OpenWorkshopDialog", this );
+	}
 	menu->AddMenuItem( "LuaPluginManager", "Lua Plugins", "OpenLuaPluginManager", this );
 
 	return menu;
@@ -2050,6 +2060,10 @@ void CBasePanel::RunMenuCommand(const char *command)
 	else if ( !Q_stricmp( command, "OpenLuaPluginManager" ) )
 	{
 		OnOpenLuaPluginManager();
+	}
+	else if ( !Q_stricmp( command, "OpenWorkshopDialog" ) || !Q_stricmp( command, "OpenWorkshop" ) || !Q_stricmp( command, "OpenSteamWorkshop" ) )
+	{
+		OnOpenWorkshopDialog();
 	}
 	else if ( !Q_stricmp( command, "OpenNewGameDialog" ) )
 	{
@@ -3370,6 +3384,19 @@ void CBasePanel::OnOpenLuaPluginManager()
 		PositionDialog( m_hLuaPluginManagerDialog );
 	}
 	m_hLuaPluginManagerDialog->Activate();
+}
+
+//-----------------------------------------------------------------------------
+// Purpose: Open the HL2 20th Anniversary Workshop & Mod Manager dialog.
+//-----------------------------------------------------------------------------
+void CBasePanel::OnOpenWorkshopDialog()
+{
+	if ( !m_hWorkshopDialog.Get() )
+	{
+		m_hWorkshopDialog = new CWorkshopDialog( this );
+		PositionDialog( m_hWorkshopDialog );
+	}
+	m_hWorkshopDialog->Activate();
 }
 
 //-----------------------------------------------------------------------------

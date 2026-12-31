@@ -34,6 +34,7 @@ enum
 
 class CMatchmakingBasePanel;
 class CLuaPluginManagerDialog;
+class CWorkshopDialog;
 class CBackgroundMenuButton;
 class CGameMenu;
 class CAsyncCtxOnDeviceAttached;
@@ -233,6 +234,7 @@ public:
 	void OpenLoadSingleplayerCommentaryDialog();
 	void OnOpenAchievementsDialog();
 	void OnOpenLuaPluginManager();
+	void OnOpenWorkshopDialog();
 
     //=============================================================================
     // HPE_BEGIN:
@@ -385,6 +387,7 @@ private:
 	vgui::DHANDLE<vgui::Frame> m_hLoadCommentaryDialog;
 	vgui::DHANDLE<vgui::Frame> m_hAchievementsDialog;
 	vgui::DHANDLE<CLuaPluginManagerDialog> m_hLuaPluginManagerDialog;
+	vgui::DHANDLE<CWorkshopDialog> m_hWorkshopDialog;
 
 	// Xbox 360
 	vgui::DHANDLE<vgui::Frame> m_hMatchmakingBasePanel;
