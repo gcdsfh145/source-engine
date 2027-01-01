@@ -1021,6 +1021,22 @@ static int getSDLDisplayIndexFullscreen()
 //-----------------------------------------------------------------------------
 // Purpose:
 //-----------------------------------------------------------------------------
+static bool IsSunShadowChineseUI()
+{
+	char uiLang[64];
+	uiLang[0] = '\0';
+	if ( engine )
+	{
+		engine->GetUILanguage( uiLang, sizeof( uiLang ) );
+		if ( V_stristr( uiLang, "chinese" ) || V_stristr( uiLang, "zh" ) )
+			return true;
+	}
+	const char *pEnvLang = getenv( "LANG" );
+	if ( pEnvLang && ( V_stristr( pEnvLang, "zh" ) || V_stristr( pEnvLang, "chinese" ) ) )
+		return true;
+	return false;
+}
+
 COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, NULL)
 {
 	m_bRequireRestart = false;
@@ -1040,6 +1056,9 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 //	m_pThirdPartyCredits->SetCommand(new KeyValues("OpenThirdPartyVideoCreditsDialog"));
 	m_pThirdPartyCredits->SetVisible(false);
 	m_pHDContent = new CheckButton( this, "HDContentButton", "#GameUI_HDContent" );
+	m_pSunShadows = new CheckButton( this, "SunShadowsButton", "" );
+	m_pSunShadows->SetText( IsSunShadowChineseUI() ? L"实时太阳动态阴影" : L"Real-Time Dynamic Sun Shadows" );
+	m_pSunShadows->AddActionSignalTarget( this );
 
 	char pszAspectName[3][64];
 	const wchar_t *unicodeText = g_pVGuiLocalize->Find("#GameUI_AspectNormal");
@@ -1144,6 +1163,10 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 	if ( ModInfo().HasHDContent() )
 	{
 		m_pHDContent->SetVisible( true );
+	}
+	if ( m_pSunShadows )
+	{
+		m_pSunShadows->SetVisible( true );
 	}
 	
 	// if VR mode isn't available, disable the dropdown
@@ -1416,6 +1439,14 @@ void COptionsSubVideo::OnResetData()
 
 	m_pHDContent->SetSelected( BUseHDContent() );
 
+	if ( m_pSunShadows )
+	{
+		ConVarRef r_sunshadow_enable( "r_sunshadow_enable" );
+		bool bSupportsDepth = materials && materials->SupportsShadowDepthTextures();
+		m_pSunShadows->SetEnabled( bSupportsDepth );
+		m_pSunShadows->SetSelected( bSupportsDepth && r_sunshadow_enable.IsValid() && r_sunshadow_enable.GetBool() );
+	}
+
     SetCurrentResolutionComboItem();
 
 	bool bVREnabled = config.m_nVRModeAdapter != -1;
@@ -1599,6 +1630,28 @@ void COptionsSubVideo::OnApplyChanges()
 	}
 
 	// apply changes
+	if ( m_pSunShadows && m_pSunShadows->IsEnabled() )
+	{
+		bool bWantSunShadows = m_pSunShadows->IsSelected();
+		ConVarRef r_sunshadow_enable( "r_sunshadow_enable" );
+		if ( !r_sunshadow_enable.IsValid() || r_sunshadow_enable.GetBool() != bWantSunShadows )
+		{
+			char szSunCmd[64];
+			Q_snprintf( szSunCmd, sizeof( szSunCmd ), "r_sunshadow_enable %d\n", bWantSunShadows ? 1 : 0 );
+			engine->ClientCmd_Unrestricted( szSunCmd );
+		}
+
+		if ( bWantSunShadows && materials && materials->SupportsShadowDepthTextures() )
+		{
+			ConVarRef r_shadowrendertotexture( "r_shadowrendertotexture" );
+			ConVarRef r_flashlightdepthtexture( "r_flashlightdepthtexture" );
+			if ( r_shadowrendertotexture.IsValid() && !r_shadowrendertotexture.GetBool() )
+				engine->ClientCmd_Unrestricted( "r_shadowrendertotexture 1\n" );
+			if ( r_flashlightdepthtexture.IsValid() && !r_flashlightdepthtexture.GetBool() )
+				engine->ClientCmd_Unrestricted( "r_flashlightdepthtexture 1\n" );
+		}
+	}
+
 	engine->ClientCmd_Unrestricted( "mat_savechanges\n" );
 
 }
@@ -1609,6 +1662,55 @@ void COptionsSubVideo::OnApplyChanges()
 void COptionsSubVideo::PerformLayout()
 {
 	BaseClass::PerformLayout();
+
+	if ( m_pSunShadows )
+	{
+		int sx = 0, sy = 0, sw = 0, sh = 0;
+		bool bPlaced = false;
+
+		if ( m_pHDContent && !m_pHDContent->IsVisible() )
+		{
+			m_pHDContent->GetBounds( sx, sy, sw, sh );
+			if ( sw > 0 && sh > 0 && ( sx > 0 || sy > 0 ) )
+			{
+				bPlaced = true;
+			}
+		}
+
+		if ( !bPlaced && m_pVRMode && !m_pVRMode->IsVisible() )
+		{
+			Panel *pVRLabel = FindChildByName( "VRModeLabel" );
+			if ( pVRLabel )
+				pVRLabel->GetBounds( sx, sy, sw, sh );
+			else
+				m_pVRMode->GetBounds( sx, sy, sw, sh );
+			if ( sw > 0 && sh > 0 && ( sx > 0 || sy > 0 ) )
+			{
+				bPlaced = true;
+			}
+		}
+
+		if ( !bPlaced && m_pAdvanced )
+		{
+			int ax = 0, ay = 0, aw = 0, ah = 0;
+			m_pAdvanced->GetBounds( ax, ay, aw, ah );
+			sh = ( ah > 0 ) ? ah : 24;
+			sx = ax;
+			sy = ay - sh - 8;
+			if ( sy < 8 )
+				sy = ay + ah + 8;
+			bPlaced = true;
+		}
+
+		if ( bPlaced )
+		{
+			int pageW = GetWide();
+			int targetW = ( pageW > sx + 20 ) ? ( pageW - sx - 20 ) : 280;
+			if ( sh < 24 )
+				sh = 24;
+			m_pSunShadows->SetBounds( sx, sy, targetW, sh );
+		}
+	}
 
 	if ( m_pGammaButton )
 	{
@@ -1702,6 +1804,11 @@ void		COptionsSubVideo::EnableOrDisableWindowedForVR()
 void COptionsSubVideo::OnDataChanged()
 {
 	PostActionSignal(new KeyValues("ApplyButtonEnable"));
+}
+
+void COptionsSubVideo::OnCheckButtonChecked( int state )
+{
+	OnDataChanged();
 
 }
 

@@ -42,6 +42,7 @@ private:
 	void		EnableOrDisableWindowedForVR();
 
     MESSAGE_FUNC( OnDataChanged, "ControlModified" );
+	MESSAGE_FUNC_INT( OnCheckButtonChecked, "CheckButtonChecked", state );
 	MESSAGE_FUNC_PTR_CHARPTR( OnTextChanged, "TextChanged", panel, text );
 	MESSAGE_FUNC( OpenAdvanced, "OpenAdvanced" );
 	MESSAGE_FUNC( LaunchBenchmark, "LaunchBenchmark" );
@@ -65,6 +66,7 @@ private:
 	vgui::Button		*m_pAdvanced;
 	vgui::Button		*m_pBenchmark;
 	vgui::CheckButton	*m_pHDContent;
+	vgui::CheckButton	*m_pSunShadows;
 
 	vgui::DHANDLE<class COptionsSubVideoAdvancedDlg> m_hOptionsSubVideoAdvancedDlg;
 	vgui::DHANDLE<class CGammaDialog> m_hGammaDialog;
