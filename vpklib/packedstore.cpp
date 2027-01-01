@@ -72,7 +72,7 @@ struct CFileHeaderFixedData
 };
 #pragma pack()
 
-#define PACKEDFILE_DIR_HASH_SIZE 43
+#define PACKEDFILE_DIR_HASH_SIZE 257
 
 static int s_FileHeaderSize( char const *pName, int nNumDataParts, int nNumMetaDataBytes )
 {
@@ -375,11 +375,13 @@ CPackedStore::CPackedStore( char const *pFileBasename, char *pszFName, IBaseFile
 			int ctHashes = cbVecHashes/sizeof(m_vecChunkHashFraction[0]);
 			m_vecChunkHashFraction.EnsureCount( ctHashes );
 			dirFile.MustRead( m_vecChunkHashFraction.Base(), cbVecHashes );
+#ifdef _DEBUG
 			FOR_EACH_VEC( m_vecChunkHashFraction, i )
 			{
 				int idxFound = m_vecChunkHashFraction.Find( m_vecChunkHashFraction[i] );
 				Assert ( idxFound == i ); idxFound;
 			}
+#endif
 
 			// now read the self hashes
 			V_memset( m_DirectoryMD5.bits, 0, sizeof(m_DirectoryMD5.bits) );

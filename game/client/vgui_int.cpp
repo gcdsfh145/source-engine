@@ -194,6 +194,7 @@ bool VGui_Startup( CreateInterfaceFn appSystemFactory )
 }
 
 extern void VGUI_CreateSpawnMenu( vgui::VPANEL parent );
+extern void VGUI_CreateQuickWheel( vgui::VPANEL parent );
 
 void VGui_Start()
 
@@ -219,9 +220,11 @@ void VGui_Start()
 
 
 
-	// Spawn Menu
+	// Spawn Menu & Quick Wheel
 
 	VGUI_CreateSpawnMenu( gameToolParent );
+
+	VGUI_CreateQuickWheel( gameToolParent );
 
 
 

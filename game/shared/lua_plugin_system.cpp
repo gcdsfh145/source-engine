@@ -24,6 +24,8 @@
 #include "util.h"
 #include "takedamageinfo.h"
 #include "variant_t.h"
+#include "props.h"
+#include "sandbox_tools.h"
 #endif
 
 extern "C"
@@ -45,6 +47,7 @@ extern IVEngineServer *engine;
 extern IFileSystem *g_pFullFileSystem;
 
 static void InstallLuaGameBindings( lua_State *state, void *context );
+static lua_State *s_pActiveGameLuaState = NULL;
 
 #ifdef CLIENT_DLL
 static CLuaPluginManager *s_LuaClientManager = NULL;
@@ -3081,6 +3084,232 @@ static int LuaNetReadEntity( lua_State *state )
 #endif
 }
 
+#ifndef CLIENT_DLL
+static int LuaConstraintWeld( lua_State *state )
+{
+	CBaseEntity *pA = LuaEntityPointer( state, 1 );
+	CBaseEntity *pB = lua_isnoneornil( state, 2 ) ? NULL : LuaEntityPointer( state, 2 );
+	IPhysicsConstraint *pC = Sandbox_CreateWeld( pA, pB );
+	lua_pushboolean( state, pC != NULL ? 1 : 0 );
+	return 1;
+}
+
+static int LuaConstraintRope( lua_State *state )
+{
+	CBaseEntity *pA = LuaEntityPointer( state, 1 );
+	CBaseEntity *pB = lua_isnoneornil( state, 2 ) ? NULL : LuaEntityPointer( state, 2 );
+	Vector posA = pA ? pA->GetAbsOrigin() : vec3_origin;
+	Vector posB = pB ? pB->GetAbsOrigin() : vec3_origin;
+	if ( !lua_isnoneornil( state, 3 ) ) LuaReadVector( state, 3, posA );
+	if ( !lua_isnoneornil( state, 4 ) ) LuaReadVector( state, 4, posB );
+	IPhysicsConstraint *pC = Sandbox_CreateRope( pA, pB, posA, posB );
+	lua_pushboolean( state, pC != NULL ? 1 : 0 );
+	return 1;
+}
+
+static int LuaConstraintAxis( lua_State *state )
+{
+	CBaseEntity *pA = LuaEntityPointer( state, 1 );
+	CBaseEntity *pB = lua_isnoneornil( state, 2 ) ? NULL : LuaEntityPointer( state, 2 );
+	Vector pos = pA ? pA->GetAbsOrigin() : vec3_origin;
+	Vector axis( 0.0f, 0.0f, 1.0f );
+	if ( !lua_isnoneornil( state, 3 ) ) LuaReadVector( state, 3, pos );
+	if ( !lua_isnoneornil( state, 4 ) ) LuaReadVector( state, 4, axis );
+	IPhysicsConstraint *pC = Sandbox_CreateAxis( pA, pB, pos, axis );
+	lua_pushboolean( state, pC != NULL ? 1 : 0 );
+	return 1;
+}
+
+static int LuaConstraintElastic( lua_State *state )
+{
+	CBaseEntity *pA = LuaEntityPointer( state, 1 );
+	CBaseEntity *pB = lua_isnoneornil( state, 2 ) ? NULL : LuaEntityPointer( state, 2 );
+	Vector posA = pA ? pA->GetAbsOrigin() : vec3_origin;
+	Vector posB = pB ? pB->GetAbsOrigin() : vec3_origin;
+	if ( !lua_isnoneornil( state, 3 ) ) LuaReadVector( state, 3, posA );
+	if ( !lua_isnoneornil( state, 4 ) ) LuaReadVector( state, 4, posB );
+	float flConst = lua_isnumber( state, 5 ) ? (float)lua_tonumber( state, 5 ) : 320.0f;
+	float flDamp  = lua_isnumber( state, 6 ) ? (float)lua_tonumber( state, 6 ) : 3.0f;
+	Sandbox_CreateElastic( pA, pB, posA, posB, flConst, flDamp );
+	lua_pushboolean( state, 1 );
+	return 1;
+}
+
+static char s_szLuaUndoLabel[64] = "Lua";
+static int LuaUndoCreate( lua_State *state )
+{
+	const char *label = luaL_optstring( state, 1, "Lua" );
+	Q_strncpy( s_szLuaUndoLabel, label, sizeof( s_szLuaUndoLabel ) );
+	return 0;
+}
+
+static int LuaUndoAddEntity( lua_State *state )
+{
+	CBaseEntity *pEnt = LuaEntityPointer( state, 1 );
+	if ( pEnt )
+		Sandbox_PushUndoEntity( pEnt, s_szLuaUndoLabel );
+	return 0;
+}
+
+static int LuaUndoFinish( lua_State *state )
+{
+	(void)state;
+	return 0;
+}
+
+static int LuaSandboxSpawnProp( lua_State *state )
+{
+	const char *pszModel = luaL_checkstring( state, 1 );
+	Vector pos( 0.0f, 0.0f, 0.0f );
+	bool hasPos = LuaReadVector( state, 2, pos );
+
+	CBasePlayer *pPlr = UTIL_PlayerByIndex( 1 );
+	Vector start = hasPos ? pos : ( pPlr ? pPlr->EyePosition() : vec3_origin );
+	Vector end = start;
+	if ( !hasPos && pPlr )
+	{
+		Vector fwd;
+		pPlr->EyeVectors( &fwd );
+		end = start + fwd * 128.0f;
+	}
+
+	bool bAllow = CBaseEntity::IsPrecacheAllowed();
+	CBaseEntity::SetAllowPrecache( true );
+	CPhysicsProp *pProp = CreatePhysicsProp( pszModel, start, end, pPlr, !hasPos );
+	CBaseEntity::SetAllowPrecache( bAllow );
+
+	if ( pProp )
+	{
+		if ( hasPos )
+			pProp->Teleport( &pos, NULL, NULL );
+		Sandbox_PushUndoEntity( pProp, "Lua Prop" );
+		LuaPushEntity( state, pProp->entindex() );
+		return 1;
+	}
+	lua_pushnil( state );
+	return 1;
+}
+
+static int LuaSandboxSetToolMode( lua_State *state )
+{
+	const char *pszMode = luaL_checkstring( state, 1 );
+	ConVarRef toolmode( "gmod_toolmode" );
+	if ( toolmode.IsValid() )
+		toolmode.SetValue( pszMode );
+	return 0;
+}
+#endif
+
+static int LuaGModAddCSLuaFile( lua_State *state ) { (void)state; return 0; }
+static int LuaGModCurTime( lua_State *state ) { lua_pushnumber( state, gpGlobals ? gpGlobals->curtime : 0.0f ); return 1; }
+static int LuaGModFrameTime( lua_State *state ) { lua_pushnumber( state, gpGlobals ? gpGlobals->frametime : 0.0f ); return 1; }
+static int LuaGModRealTime( lua_State *state ) { lua_pushnumber( state, gpGlobals ? gpGlobals->realtime : 0.0f ); return 1; }
+
+static int LuaGModRunConsoleCommand( lua_State *state )
+{
+	int argc = lua_gettop( state );
+	if ( argc < 1 ) return 0;
+	char cmdBuf[512];
+	cmdBuf[0] = '\0';
+	for ( int i = 1; i <= argc; ++i )
+	{
+		const char *part = lua_tostring( state, i );
+		if ( !part ) continue;
+		if ( i > 1 ) Q_strncat( cmdBuf, " ", sizeof( cmdBuf ), COPY_ALL_CHARACTERS );
+		Q_strncat( cmdBuf, part, sizeof( cmdBuf ), COPY_ALL_CHARACTERS );
+	}
+	Q_strncat( cmdBuf, "\n", sizeof( cmdBuf ), COPY_ALL_CHARACTERS );
+#ifdef CLIENT_DLL
+	if ( engine ) engine->ClientCmd_Unrestricted( cmdBuf );
+#else
+	if ( engine ) engine->ServerCommand( cmdBuf );
+#endif
+	return 0;
+}
+
+static int LuaGModGetConVarNumber( lua_State *state )
+{
+	ConVarRef ref( luaL_checkstring( state, 1 ) );
+	lua_pushnumber( state, ref.IsValid() ? ref.GetFloat() : 0.0f );
+	return 1;
+}
+
+static int LuaGModGetConVarString( lua_State *state )
+{
+	ConVarRef ref( luaL_checkstring( state, 1 ) );
+	lua_pushstring( state, ref.IsValid() ? ref.GetString() : "" );
+	return 1;
+}
+
+static int LuaGModMsg( lua_State *state )
+{
+	int n = lua_gettop( state );
+	for ( int i = 1; i <= n; ++i )
+	{
+		const char *s = lua_tostring( state, i );
+		if ( s ) Msg( "%s", s );
+	}
+	return 0;
+}
+
+static int LuaGModMsgN( lua_State *state )
+{
+	LuaGModMsg( state );
+	Msg( "\n" );
+	return 0;
+}
+
+static int LuaGModIsValid( lua_State *state )
+{
+	if ( lua_isnoneornil( state, 1 ) || lua_isboolean( state, 1 ) )
+	{
+		lua_pushboolean( state, 0 );
+		return 1;
+	}
+	if ( lua_isuserdata( state, 1 ) || lua_istable( state, 1 ) )
+	{
+		lua_getfield( state, 1, "IsValid" );
+		if ( lua_isfunction( state, -1 ) )
+		{
+			lua_pushvalue( state, 1 );
+			if ( lua_pcall( state, 1, 1, 0 ) == 0 )
+				return 1;
+			lua_pop( state, 1 );
+		}
+		else
+		{
+			lua_pop( state, 1 );
+		}
+	}
+	if ( lua_isuserdata( state, 1 ) )
+	{
+		lua_pushboolean( state, LuaEntityPointer( state, 1 ) != NULL ? 1 : 0 );
+		return 1;
+	}
+	lua_pushboolean( state, 0 );
+	return 1;
+}
+
+static int LuaGModEntityByIndex( lua_State *state )
+{
+	LuaPushEntity( state, (int)luaL_checkinteger( state, 1 ) );
+	return 1;
+}
+
+static int LuaGModLocalPlayer( lua_State *state )
+{
+#ifdef CLIENT_DLL
+	C_BasePlayer *pPlr = C_BasePlayer::GetLocalPlayer();
+	if ( pPlr ) LuaPushEntity( state, pPlr->entindex() );
+	else lua_pushnil( state );
+#else
+	CBasePlayer *pPlr = UTIL_PlayerByIndex( 1 );
+	if ( pPlr ) LuaPushEntity( state, pPlr->entindex() );
+	else lua_pushnil( state );
+#endif
+	return 1;
+}
+
 static void InstallLuaGameBindings( lua_State *state, void *context )
 {
 	(void)context;
@@ -3417,8 +3646,66 @@ static void InstallLuaGameBindings( lua_State *state, void *context )
 	lua_setglobal( state, "util" );
 #endif
 
+#ifndef CLIENT_DLL
+	static const luaL_Reg constraintFunctions[] =
+	{
+		{ "Weld",    &LuaConstraintWeld },
+		{ "Rope",    &LuaConstraintRope },
+		{ "Axis",    &LuaConstraintAxis },
+		{ "Elastic", &LuaConstraintElastic },
+		{ NULL, NULL }
+	};
+	lua_newtable( state );
+	luaL_register( state, NULL, constraintFunctions );
+	lua_setglobal( state, "constraint" );
+
+	static const luaL_Reg undoFunctions[] =
+	{
+		{ "Create",    &LuaUndoCreate },
+		{ "AddEntity", &LuaUndoAddEntity },
+		{ "Finish",    &LuaUndoFinish },
+		{ "SetPlayer", &LuaUndoFinish },
+		{ NULL, NULL }
+	};
+	lua_newtable( state );
+	luaL_register( state, NULL, undoFunctions );
+	lua_setglobal( state, "undo" );
+
+	static const luaL_Reg sandboxFunctions[] =
+	{
+		{ "SpawnProp",   &LuaSandboxSpawnProp },
+		{ "SetToolMode", &LuaSandboxSetToolMode },
+		{ NULL, NULL }
+	};
+	lua_newtable( state );
+	luaL_register( state, NULL, sandboxFunctions );
+	lua_setglobal( state, "sandbox" );
+#endif
+
+	// Standard GMod top-level globals
+	s_pActiveGameLuaState = state;
+	lua_pushcfunction( state, &LuaGModAddCSLuaFile );       lua_setglobal( state, "AddCSLuaFile" );
+	lua_pushcfunction( state, &LuaGModCurTime );            lua_setglobal( state, "CurTime" );
+	lua_pushcfunction( state, &LuaGModFrameTime );          lua_setglobal( state, "FrameTime" );
+	lua_pushcfunction( state, &LuaGModRealTime );           lua_setglobal( state, "RealTime" );
+	lua_pushcfunction( state, &LuaGModRunConsoleCommand );  lua_setglobal( state, "RunConsoleCommand" );
+	lua_pushcfunction( state, &LuaGModGetConVarNumber );    lua_setglobal( state, "GetConVarNumber" );
+	lua_pushcfunction( state, &LuaGModGetConVarString );    lua_setglobal( state, "GetConVarString" );
+	lua_pushcfunction( state, &LuaGModMsg );                lua_setglobal( state, "Msg" );
+	lua_pushcfunction( state, &LuaGModMsgN );               lua_setglobal( state, "MsgN" );
+	lua_pushcfunction( state, &LuaGModIsValid );            lua_setglobal( state, "IsValid" );
+	lua_pushcfunction( state, &LuaGModEntityByIndex );      lua_setglobal( state, "Entity" );
+	lua_pushcfunction( state, &LuaGModLocalPlayer );        lua_setglobal( state, "LocalPlayer" );
+
 	// hlsbpp(/gmod)-style globals, named tables and class bindings.
 	InstallLuaSEngCompat( state );
+
+	// Alias Angle(...) -> QAngle(...) for standard GMod Lua compatibility
+	lua_getglobal( state, "QAngle" );
+	if ( !lua_isnil( state, -1 ) )
+		lua_setglobal( state, "Angle" );
+	else
+		lua_pop( state, 1 );
 }
 
 class CLuaGameEventBridge : public IGameEventListener2
@@ -3571,6 +3858,7 @@ public:
 
 	virtual void Shutdown()
 	{
+		s_pActiveGameLuaState = NULL;
 	#ifdef CLIENT_DLL
 		s_LuaClientManager = NULL;
 	#else
@@ -3679,6 +3967,20 @@ CON_COMMAND( lua_client_permanent_disable, "lua_client_permanent_disable <plugin
 	if ( args.ArgC() < 2 || !g_LuaGamePluginSystem.SetPermanent( args[1], false ) )
 		Warning( "Unable to permanently disable client Lua plugin\n" );
 }
+
+CON_COMMAND( lua_run_cl, "Execute a Lua snippet directly on the client Lua VM." )
+{
+	if ( !s_pActiveGameLuaState || args.ArgC() < 2 )
+	{
+		Warning( "Usage: lua_run_cl <lua code>\n" );
+		return;
+	}
+	if ( luaL_dostring( s_pActiveGameLuaState, args.ArgS() ) != 0 )
+	{
+		Warning( "[Lua CL] %s\n", lua_tostring( s_pActiveGameLuaState, -1 ) );
+		lua_pop( s_pActiveGameLuaState, 1 );
+	}
+}
 #else
 CON_COMMAND( lua_server_plugins, "List loaded server Lua plugins" )
 {
@@ -3716,6 +4018,20 @@ CON_COMMAND( lua_server_permanent_disable, "lua_server_permanent_disable <plugin
 {
 	if ( args.ArgC() < 2 || !g_LuaGamePluginSystem.SetPermanent( args[1], false ) )
 		Warning( "Unable to permanently disable server Lua plugin\n" );
+}
+
+CON_COMMAND( lua_run, "Execute a Lua snippet directly on the server Lua VM." )
+{
+	if ( !s_pActiveGameLuaState || args.ArgC() < 2 )
+	{
+		Warning( "Usage: lua_run <lua code>\n" );
+		return;
+	}
+	if ( luaL_dostring( s_pActiveGameLuaState, args.ArgS() ) != 0 )
+	{
+		Warning( "[Lua SV] %s\n", lua_tostring( s_pActiveGameLuaState, -1 ) );
+		lua_pop( s_pActiveGameLuaState, 1 );
+	}
 }
 
 void LuaServerPluginClientPutInServer( edict_t *entity, const char *playerName )

@@ -875,6 +875,203 @@ bool CLuaPluginManager::LoadAll()
 	}
 	while ( loadedInPass );
 
+	// Discover and load GMod-style addon & autorun scripts:
+	//   lua/autorun/*.lua, lua/autorun/{server,client}/*.lua,
+	//   lua/weapons/{*.lua,*/shared.lua}, lua/entities/{*.lua,*/init.lua},
+	//   addons/*/lua/autorun/..., addons/*/lua/weapons/..., addons/*/lua/entities/...
+	auto loadGModScript = [&]( const char *fullPath, const char *pluginId, const char *autoKind, const char *autoName ) -> bool {
+		if ( !fullPath || !fullPath[0] || !pluginId || !pluginId[0] )
+			return false;
+		if ( IsPluginDisabled( pluginId ) || FindPlugin( pluginId ) )
+			return false;
+
+		CUtlBuffer buffer;
+		if ( !m_fileSystem->ReadFile( fullPath, "GAME", buffer ) )
+			return false;
+
+		lua_State *state = (lua_State *)m_state;
+		if ( luaL_loadbuffer( state, (const char *)buffer.Base(), buffer.TellPut(), fullPath ) != 0 )
+		{
+			LuaReportError( state, fullPath );
+			return false;
+		}
+
+		// Isolated plugin environment inheriting safe globals
+		lua_newtable( state );
+		lua_newtable( state );
+		lua_pushvalue( state, LUA_GLOBALSINDEX );
+		lua_setfield( state, -2, "__index" );
+		lua_setmetatable( state, -2 );
+
+		// Pre-seed SWEP or ENT table for GMod scripted weapons/entities
+		if ( autoKind && !Q_stricmp( autoKind, "weapon" ) )
+		{
+			lua_newtable( state );
+			lua_newtable( state );
+			lua_setfield( state, -2, "Primary" );
+			lua_newtable( state );
+			lua_setfield( state, -2, "Secondary" );
+			lua_setfield( state, -2, "SWEP" );
+		}
+		else if ( autoKind && !Q_stricmp( autoKind, "entity" ) )
+		{
+			lua_newtable( state );
+			lua_setfield( state, -2, "ENT" );
+		}
+
+		lua_pushvalue( state, -1 );
+		lua_setfenv( state, -3 );
+		int environmentRef = luaL_ref( state, LUA_REGISTRYINDEX );
+
+		LuaPlugin *plugin = new LuaPlugin;
+		memset( plugin, 0, sizeof( *plugin ) );
+		Q_strncpy( plugin->name, pluginId, sizeof( plugin->name ) );
+		plugin->environmentRef = environmentRef;
+		plugin->configRef = LUA_NOREF;
+		m_plugins.AddToTail( plugin );
+
+		m_currentPlugin = plugin;
+		if ( lua_pcall( state, 0, 0, 0 ) != 0 )
+		{
+			LuaReportError( state, fullPath );
+			m_currentPlugin = NULL;
+			RemovePluginBindings( plugin );
+			luaL_unref( state, LUA_REGISTRYINDEX, plugin->environmentRef );
+			m_plugins.FindAndRemove( plugin );
+			delete plugin;
+			return false;
+		}
+
+		// Auto-register populated SWEP or ENT tables via weapon.register / entity.register
+		if ( autoKind && autoName && autoName[0] )
+		{
+			const char *tblKey = !Q_stricmp( autoKind, "weapon" ) ? "SWEP" : "ENT";
+			const char *regLib = !Q_stricmp( autoKind, "weapon" ) ? "weapon" : "entity";
+			lua_rawgeti( state, LUA_REGISTRYINDEX, plugin->environmentRef );
+			lua_getfield( state, -1, tblKey );
+			if ( lua_istable( state, -1 ) )
+			{
+				lua_getglobal( state, regLib );
+				if ( lua_istable( state, -1 ) )
+				{
+					lua_getfield( state, -1, "register" );
+					if ( lua_isfunction( state, -1 ) )
+					{
+						lua_pushvalue( state, -3 );
+						lua_pushstring( state, autoName );
+						if ( lua_pcall( state, 2, 0, 0 ) != 0 )
+							LuaReportError( state, fullPath );
+					}
+					else
+					{
+						lua_pop( state, 1 );
+					}
+				}
+				lua_pop( state, 1 );
+			}
+			lua_pop( state, 2 );
+		}
+
+		CallPluginFunction( plugin, "OnPluginLoad" );
+		m_currentPlugin = NULL;
+		Msg( "[Lua] Loaded GMod %s script '%s'\n", m_role, fullPath );
+		return true;
+	};
+
+	auto scanLuaDir = [&]( const char *dirPath, const char *prefix, const char *autoKind ) {
+		char wildcard[256];
+		Q_snprintf( wildcard, sizeof( wildcard ), "%s/*.lua", dirPath );
+		FileFindHandle_t hFind;
+		const char *fn = m_fileSystem->FindFirstEx( wildcard, "GAME", &hFind );
+		while ( fn )
+		{
+			if ( !m_fileSystem->FindIsDirectory( hFind ) )
+			{
+				char fullPath[256], idBuf[128], baseName[128];
+				Q_snprintf( fullPath, sizeof( fullPath ), "%s/%s", dirPath, fn );
+				NormalizeLuaPluginName( fn, baseName, sizeof( baseName ) );
+				Q_snprintf( idBuf, sizeof( idBuf ), "%s%s", prefix, baseName );
+				loadGModScript( fullPath, idBuf, autoKind, baseName );
+			}
+			fn = m_fileSystem->FindNext( hFind );
+		}
+		if ( hFind != FILESYSTEM_INVALID_FIND_HANDLE )
+			m_fileSystem->FindClose( hFind );
+	};
+
+	auto scanScriptedSubdirs = [&]( const char *dirPath, const char *prefix, const char *autoKind ) {
+		char wildcard[256];
+		Q_snprintf( wildcard, sizeof( wildcard ), "%s/*", dirPath );
+		FileFindHandle_t hFind;
+		const char *entry = m_fileSystem->FindFirstEx( wildcard, "GAME", &hFind );
+		while ( entry )
+		{
+			if ( entry[0] != '.' && m_fileSystem->FindIsDirectory( hFind ) )
+			{
+				char subName[128];
+				Q_strncpy( subName, entry, sizeof( subName ) );
+				char candidate[256];
+				const char *entryFile = !Q_stricmp( m_role, "client" ) ? "cl_init.lua" : "init.lua";
+				Q_snprintf( candidate, sizeof( candidate ), "%s/%s/%s", dirPath, subName, entryFile );
+				if ( !m_fileSystem->FileExists( candidate, "GAME" ) )
+					Q_snprintf( candidate, sizeof( candidate ), "%s/%s/shared.lua", dirPath, subName );
+				if ( m_fileSystem->FileExists( candidate, "GAME" ) )
+				{
+					char idBuf[128];
+					Q_snprintf( idBuf, sizeof( idBuf ), "%s%s", prefix, subName );
+					loadGModScript( candidate, idBuf, autoKind, subName );
+				}
+			}
+			entry = m_fileSystem->FindNext( hFind );
+		}
+		if ( hFind != FILESYSTEM_INVALID_FIND_HANDLE )
+			m_fileSystem->FindClose( hFind );
+	};
+
+	auto scanGModTree = [&]( const char *luaRoot, const char *tagPrefix ) {
+		char subDir[256], pfx[96];
+
+		Q_snprintf( subDir, sizeof( subDir ), "%s/autorun", luaRoot );
+		Q_snprintf( pfx, sizeof( pfx ), "%sautorun_", tagPrefix );
+		scanLuaDir( subDir, pfx, NULL );
+
+		Q_snprintf( subDir, sizeof( subDir ), "%s/autorun/%s", luaRoot, m_role );
+		Q_snprintf( pfx, sizeof( pfx ), "%sautorun_%s_", tagPrefix, m_role );
+		scanLuaDir( subDir, pfx, NULL );
+
+		Q_snprintf( subDir, sizeof( subDir ), "%s/weapons", luaRoot );
+		Q_snprintf( pfx, sizeof( pfx ), "%sswep_", tagPrefix );
+		scanLuaDir( subDir, pfx, "weapon" );
+		scanScriptedSubdirs( subDir, pfx, "weapon" );
+
+		Q_snprintf( subDir, sizeof( subDir ), "%s/entities", luaRoot );
+		Q_snprintf( pfx, sizeof( pfx ), "%ssent_", tagPrefix );
+		scanLuaDir( subDir, pfx, "entity" );
+		scanScriptedSubdirs( subDir, pfx, "entity" );
+	};
+
+	// 1) Root lua/ directory (hl2/lua/autorun, hl2/lua/weapons, hl2/lua/entities)
+	scanGModTree( "lua", "gmod_" );
+
+	// 2) Mounted GMod addons/*/lua/ folders
+	{
+		FileFindHandle_t hAddon;
+		const char *addonDir = m_fileSystem->FindFirstEx( "addons/*", "GAME", &hAddon );
+		while ( addonDir )
+		{
+			if ( addonDir[0] != '.' && m_fileSystem->FindIsDirectory( hAddon ) )
+			{
+				char luaRoot[256], tagPfx[96];
+				Q_snprintf( luaRoot, sizeof( luaRoot ), "addons/%s/lua", addonDir );
+				Q_snprintf( tagPfx, sizeof( tagPfx ), "addon_%s_", addonDir );
+				scanGModTree( luaRoot, tagPfx );
+			}
+			addonDir = m_fileSystem->FindNext( hAddon );
+		}
+		if ( hAddon != FILESYSTEM_INVALID_FIND_HANDLE )
+			m_fileSystem->FindClose( hAddon );
+	}
+
 	return true;
 }
 

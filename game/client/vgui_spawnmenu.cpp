@@ -120,6 +120,7 @@ namespace
 	// --- Weapons ---
 	static const SpawnEntry_t s_Weapons[] = {
 		{ "★ 物理枪 (Physgun)", "give weapon_physgun; use weapon_physgun" },
+		{ "★ 工具枪 (Tool Gun)", "give weapon_toolgun; use weapon_toolgun" },
 		{ "重力枪 (Gravity Gun)", "give weapon_physcannon; use weapon_physcannon" },
 		{ "获取全武器 + 全补给", "impulse 101" },
 		{ "撬棍 (Crowbar)", "give weapon_crowbar; use weapon_crowbar" },
@@ -241,7 +242,8 @@ namespace
 	static const char *s_UtilSubNames[] = {
 		"沙盒开关",
 		"重力/时间",
-		"物理枪配色"
+		"物理枪配色",
+		"蓝图存档"
 	};
 
 	static const SpawnEntry_t s_UtilToggles[] = {
@@ -295,6 +297,22 @@ namespace
 		{ "纯白光束", "cl_physgun_color \"1.0 1.0 1.0\"" },
 		{ "显示物理枪光束", "physgun_drawbeams 1" },
 		{ "隐藏物理枪光束", "physgun_drawbeams 0" },
+	};
+
+	static const SpawnEntry_t s_UtilDupes[] = {
+		{ "★ 装备蓝图复制器", "gmod_toolmode duplicator; give weapon_toolgun; use weapon_toolgun" },
+		{ "复制准星作品", "gmod_dupe_copy" },
+		{ "粘贴剪贴板蓝图", "gmod_dupe_paste" },
+		{ "保存到 存档槽 1", "gmod_dupe_save slot1" },
+		{ "保存到 存档槽 2", "gmod_dupe_save slot2" },
+		{ "保存到 存档槽 3", "gmod_dupe_save slot3" },
+		{ "读取并生成 槽 1", "gmod_dupe_load slot1" },
+		{ "读取并生成 槽 2", "gmod_dupe_load slot2" },
+		{ "读取并生成 槽 3", "gmod_dupe_load slot3" },
+		{ "◎ 打开工具圆盘", "gmod_wheel_tools" },
+		{ "◎ 打开武器圆盘", "gmod_wheel_weapons" },
+		{ "圆盘慢动作: 开", "gmod_wheel_slowmo 1" },
+		{ "圆盘慢动作: 关", "gmod_wheel_slowmo 0" },
 	};
 }
 
@@ -528,6 +546,7 @@ const CSpawnMenu::SpawnItem_t *CSpawnMenu::GetCurrentItems( int &outCount ) cons
 		case 0: outCount = ARRAYSIZE( s_UtilToggles );       return reinterpret_cast< const SpawnItem_t * >( s_UtilToggles );
 		case 1: outCount = ARRAYSIZE( s_UtilWorld );         return reinterpret_cast< const SpawnItem_t * >( s_UtilWorld );
 		case 2: outCount = ARRAYSIZE( s_UtilPhysgunColors ); return reinterpret_cast< const SpawnItem_t * >( s_UtilPhysgunColors );
+		case 3: outCount = ARRAYSIZE( s_UtilDupes );         return reinterpret_cast< const SpawnItem_t * >( s_UtilDupes );
 		}
 	default:
 		outCount = 0;
@@ -639,14 +658,17 @@ void CSpawnMenu::BuildRightToolsPanel( int x, int y, int w, int h )
 	};
 
 	static const ToolRow_t s_ToolRows[] = {
-		{ "★ 获取并装备物理枪 (Physgun)", "give weapon_physgun; use weapon_physgun", NULL, NULL, true, false },
-		{ "撤销 (Undo)", "gmod_undo", "删除目标", "gmod_remove", false, false },
-		{ "冻结/解冻", "gmod_tool_freeze", "复制物体", "gmod_tool_duplicate", false, false },
-		{ "焊接 A+B", "gmod_tool_weld", "绳索 A+B", "gmod_tool_rope", false, false },
-		{ "点燃目标", "gmod_tool_ignite", "准星引爆", "gmod_tool_explode", false, false },
-		{ "无碰撞", "gmod_tool_nocollide", "保持直立", "gmod_tool_upright", false, false },
-		{ "随机染色", "gmod_tool_color", "物理发射", "gmod_tool_launch", false, false },
-		{ "无敌 (God)", "god", "穿墙 (Noclip)", "noclip", false, false },
+		{ "★ 物理枪 (Physgun)", "give weapon_physgun; use weapon_physgun", "★ 工具枪 (Tool Gun)", "give weapon_toolgun; use weapon_toolgun", true, false },
+		{ "◎ 工具快捷圆盘", "_close_wheel_tools", "◎ 武器快捷圆盘", "_close_wheel_weapons", true, false },
+		{ "蓝图复制器 (Dupe)", "gmod_toolmode duplicator; give weapon_toolgun; use weapon_toolgun", "撤销 (Undo)", "gmod_undo", false, false },
+		{ "焊接 (Weld)", "gmod_toolmode weld; give weapon_toolgun; use weapon_toolgun", "绳索 (Rope)", "gmod_toolmode rope; give weapon_toolgun; use weapon_toolgun", false, false },
+		{ "轴承 (Axis)", "gmod_toolmode axis; give weapon_toolgun; use weapon_toolgun", "弹簧 (Elastic)", "gmod_toolmode elastic; give weapon_toolgun; use weapon_toolgun", false, false },
+		{ "推进器 (Thruster)", "gmod_toolmode thruster; give weapon_toolgun; use weapon_toolgun", "气球 (Balloon)", "gmod_toolmode balloon; give weapon_toolgun; use weapon_toolgun", false, false },
+		{ "电动轮 (Wheel)", "gmod_toolmode wheel; give weapon_toolgun; use weapon_toolgun", "遥控炸药 (C4)", "gmod_toolmode dynamite; give weapon_toolgun; use weapon_toolgun", false, false },
+		{ "冻结 (Freeze)", "gmod_toolmode freeze; give weapon_toolgun; use weapon_toolgun", "移除器 (Remover)", "gmod_toolmode remover; give weapon_toolgun; use weapon_toolgun", false, false },
+		{ "染色 (Color)", "gmod_toolmode color; give weapon_toolgun; use weapon_toolgun", "材质 (Material)", "gmod_toolmode material; give weapon_toolgun; use weapon_toolgun", false, false },
+		{ "无碰撞 (NoCollide)", "gmod_toolmode nocollide; give weapon_toolgun; use weapon_toolgun", "保持直立", "gmod_toolmode upright; give weapon_toolgun; use weapon_toolgun", false, false },
+		{ "点燃 (Ignite)", "gmod_toolmode ignite; give weapon_toolgun; use weapon_toolgun", "物理发射", "gmod_toolmode launch; give weapon_toolgun; use weapon_toolgun", false, false },
 		{ "清理生成物", "gmod_cleanup", "解冻全部", "gmod_unfreeze_all", false, false },
 		{ "关闭菜单 (Close)", "_close", NULL, NULL, false, true },
 	};
@@ -674,14 +696,14 @@ void CSpawnMenu::BuildRightToolsPanel( int x, int y, int w, int h )
 			pBtn1->SetPos( x, rowY );
 			pBtn1->SetSize( halfW, btnH );
 			pBtn1->SetCommand( s_ToolRows[i].cmd1 );
-			StyleButton( pBtn1 );
+			StyleButton( pBtn1, false, s_ToolRows[i].accent, s_ToolRows[i].danger );
 			m_DynamicControls.AddToTail( pBtn1 );
 
 			vgui::Button *pBtn2 = new vgui::Button( this, "ToolBtnR", s_ToolRows[i].label2 );
 			pBtn2->SetPos( x + halfW + gap, rowY );
 			pBtn2->SetSize( w - halfW - gap, btnH );
 			pBtn2->SetCommand( s_ToolRows[i].cmd2 );
-			StyleButton( pBtn2 );
+			StyleButton( pBtn2, false, s_ToolRows[i].accent, s_ToolRows[i].danger );
 			m_DynamicControls.AddToTail( pBtn2 );
 		}
 	}
@@ -765,6 +787,18 @@ void CSpawnMenu::OnCommand( const char *command )
 	if ( Q_stricmp( command, "_close" ) == 0 || Q_stricmp( command, "Close" ) == 0 )
 	{
 		CloseMenu();
+		return;
+	}
+	if ( Q_stricmp( command, "_close_wheel_tools" ) == 0 )
+	{
+		CloseMenu();
+		engine->ClientCmd_Unrestricted( "gmod_wheel_tools\n" );
+		return;
+	}
+	if ( Q_stricmp( command, "_close_wheel_weapons" ) == 0 )
+	{
+		CloseMenu();
+		engine->ClientCmd_Unrestricted( "gmod_wheel_weapons\n" );
 		return;
 	}
 

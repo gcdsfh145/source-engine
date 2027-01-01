@@ -326,6 +326,7 @@ set(_SE_MOD_SOURCES
     phys_controller.cpp
     physconstraint.cpp
     ../shared/hl2/weapon_physgun.cpp
+    ../shared/hl2/weapon_toolgun.cpp
     physgun_beam.cpp
     sandbox_tools.cpp
     physics.cpp

@@ -246,6 +246,7 @@ set(_SE_MOD_SOURCES
     hl2/c_weapon__stubs_hl2.cpp
     hl2/c_weapon_crossbow.cpp
     ../shared/hl2/weapon_physgun.cpp
+    ../shared/hl2/weapon_toolgun.cpp
     c_physgun_beam.cpp
     hl2/c_weapon_physcannon.cpp
     hl2/c_weapon_stunstick.cpp
@@ -388,6 +389,7 @@ set(_SE_MOD_SOURCES
     vgui_schemevisualizer.cpp
     vgui_slideshow_display_screen.cpp
     vgui_spawnmenu.cpp
+    vgui_quickwheel.cpp
     vgui_video.cpp
     vgui_video_player.cpp
     view.cpp
