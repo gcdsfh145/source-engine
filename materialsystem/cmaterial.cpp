@@ -27,6 +27,7 @@
 #include "mempool.h"
 #include "shaderapi/ishaderutil.h"
 #include "vtf/vtf.h"
+#include "pixelwriter.h"
 #include "tier1/strtools.h"
 #include <ctype.h>
 #include "utlbuffer.h"
@@ -1444,6 +1445,536 @@ inline const char *MissingShaderName()
 }
 
 //-----------------------------------------------------------------------------
+// Auto-PBR System: Upgrades eligible stock LightmappedGeneric / VertexLitGeneric
+// materials to the PBR shader with real tangent-space normal maps (preserving
+// existing $bumpmap or generating Sobel normal maps from $basetexture) and
+// smart surface-classified MRAO (Metallic / Roughness / AO) textures.
+//-----------------------------------------------------------------------------
+static void AutoPBRChangeCallback( IConVar *pConVar, const char *pOldValue, float flOldValue )
+{
+	if ( !g_pShaderAPI || !g_pShaderAPI->CanDownloadTextures() )
+		return;
+
+	ConVarRef var( pConVar );
+	if ( var.GetFloat() != flOldValue )
+	{
+		MaterialSystem()->ReloadMaterials( NULL );
+	}
+}
+
+static ConVar mat_autopbr_enable( "mat_autopbr_enable", "1", FCVAR_ARCHIVE,
+	"Automatically upgrade stock LightmappedGeneric/VertexLitGeneric materials to PBR.", AutoPBRChangeCallback );
+static ConVar mat_autopbr_gen_normals( "mat_autopbr_gen_normals", "1", FCVAR_ARCHIVE,
+	"Generate procedural tangent-space normal maps for Auto-PBR materials lacking $bumpmap.", AutoPBRChangeCallback );
+static ConVar mat_autopbr_normal_strength( "mat_autopbr_normal_strength", "1.6", FCVAR_ARCHIVE,
+	"Strength of auto-generated Sobel normal maps (0.2 - 5.0)." );
+static ConVar mat_autopbr_parallax( "mat_autopbr_parallax", "0", FCVAR_ARCHIVE,
+	"Enable Parallax Occlusion Mapping on auto-generated world PBR normal maps (SM3.0).", AutoPBRChangeCallback );
+
+class CAutoPBRSolidRegenerator : public ITextureRegenerator
+{
+public:
+	CAutoPBRSolidRegenerator( unsigned char r, unsigned char g, unsigned char b, unsigned char a )
+		: m_r( r ), m_g( g ), m_b( b ), m_a( a ) {}
+
+	virtual void RegenerateTextureBits( ITexture *pTexture, IVTFTexture *pVTFTexture, Rect_t *pSubRect )
+	{
+		int nW = pVTFTexture->Width();
+		int nH = pVTFTexture->Height();
+		CPixelWriter writer;
+		writer.SetPixelMemory( pVTFTexture->Format(), pVTFTexture->ImageData( 0, 0, 0 ), pVTFTexture->RowSizeInBytes( 0 ) );
+		for ( int y = 0; y < nH; ++y )
+		{
+			writer.Seek( 0, y );
+			for ( int x = 0; x < nW; ++x )
+			{
+				writer.WritePixel( m_r, m_g, m_b, m_a );
+			}
+		}
+		if ( pVTFTexture->MipCount() > 1 )
+			pVTFTexture->GenerateMipmaps();
+	}
+
+	virtual void Release() { delete this; }
+
+private:
+	unsigned char m_r, m_g, m_b, m_a;
+};
+
+static void NormalizeAutoPBRTexturePath( const char *pIn, char *pOut, int nOutSize )
+{
+	while ( *pIn == '/' || *pIn == '\\' )
+		++pIn;
+	V_strncpy( pOut, pIn, nOutSize );
+	V_FixSlashes( pOut, '/' );
+	V_strlower( pOut );
+	int nLen = V_strlen( pOut );
+	if ( nLen > 4 && !V_stricmp( pOut + nLen - 4, ".vtf" ) )
+	{
+		pOut[nLen - 4] = '\0';
+	}
+}
+
+static bool ProbeAutoPBRBaseVTF( const char *pCleanBaseTex, char *pszFullPath, int nFullPathSize, int &nOutW, int &nOutH, int &nOutSkipMips )
+{
+	Q_snprintf( pszFullPath, nFullPathSize, "materials/%s.vtf", pCleanBaseTex );
+	FileHandle_t fp = g_pFullFileSystem->Open( pszFullPath, "rb", "GAME" );
+	if ( fp == FILESYSTEM_INVALID_HANDLE )
+		return false;
+
+	unsigned char headerBuf[128];
+	int nRead = g_pFullFileSystem->Read( headerBuf, sizeof( headerBuf ), fp );
+	g_pFullFileSystem->Close( fp );
+	if ( nRead < 64 )
+		return false;
+
+	CUtlBuffer buf( headerBuf, nRead, CUtlBuffer::READ_ONLY );
+	IVTFTexture *pVTF = CreateVTFTexture();
+	if ( !pVTF )
+		return false;
+
+	bool bOK = pVTF->Unserialize( buf, true );
+	if ( !bOK || pVTF->Width() < 8 || pVTF->Height() < 8 || pVTF->Depth() > 1 || pVTF->FaceCount() > 1 )
+	{
+		DestroyVTFTexture( pVTF );
+		return false;
+	}
+
+	int w = pVTF->Width();
+	int h = pVTF->Height();
+	int nMips = pVTF->MipCount();
+	DestroyVTFTexture( pVTF );
+
+	// Must be power-of-two for clean seamless Sobel tiling & mipmap generation.
+	if ( ( w & ( w - 1 ) ) != 0 || ( h & ( h - 1 ) ) != 0 )
+		return false;
+
+	int nSkip = 0;
+	while ( ( w > 256 || h > 256 ) && ( nSkip + 1 < nMips ) && w > 16 && h > 16 )
+	{
+		w >>= 1;
+		h >>= 1;
+		++nSkip;
+	}
+	if ( w > 256 || h > 256 )
+		return false;
+
+	nOutW = w;
+	nOutH = h;
+	nOutSkipMips = nSkip;
+	return true;
+}
+
+class CAutoPBRTextureRegenerator : public ITextureRegenerator
+{
+public:
+	CAutoPBRTextureRegenerator( const char *pszVTFPath, int nSkipMips, bool bIsNormal, float flBaseMetal, float flBaseRough, bool bUseAlphaMask )
+		: m_nSkipMips( nSkipMips ), m_bIsNormal( bIsNormal ), m_flBaseMetal( flBaseMetal ), m_flBaseRough( flBaseRough ), m_bUseAlphaMask( bUseAlphaMask )
+	{
+		V_strncpy( m_szVTFPath, pszVTFPath, sizeof( m_szVTFPath ) );
+	}
+
+	virtual void RegenerateTextureBits( ITexture *pTexture, IVTFTexture *pVTFTexture, Rect_t *pSubRect )
+	{
+		int dstW = pVTFTexture->Width();
+		int dstH = pVTFTexture->Height();
+
+		CUtlBuffer fileBuf;
+		bool bLoaded = false;
+		CUtlVector<unsigned char> rgba;
+		int srcW = 0, srcH = 0;
+
+		if ( g_pFullFileSystem && g_pFullFileSystem->ReadFile( m_szVTFPath, "GAME", fileBuf ) )
+		{
+			IVTFTexture *pSrc = CreateVTFTexture();
+			if ( pSrc )
+			{
+				if ( pSrc->Unserialize( fileBuf, false, m_nSkipMips ) )
+				{
+					srcW = pSrc->Width();
+					srcH = pSrc->Height();
+					unsigned char *pSrcData = pSrc->ImageData( 0, 0, 0 );
+					if ( pSrcData && srcW > 0 && srcH > 0 )
+					{
+						rgba.SetCount( srcW * srcH * 4 );
+						if ( ImageLoader::ConvertImageFormat( pSrcData, pSrc->Format(), rgba.Base(), IMAGE_FORMAT_RGBA8888, srcW, srcH ) )
+						{
+							bLoaded = true;
+						}
+					}
+				}
+				DestroyVTFTexture( pSrc );
+			}
+		}
+
+		CPixelWriter writer;
+		writer.SetPixelMemory( pVTFTexture->Format(), pVTFTexture->ImageData( 0, 0, 0 ), pVTFTexture->RowSizeInBytes( 0 ) );
+
+		if ( !bLoaded || srcW != dstW || srcH != dstH )
+		{
+			unsigned char r = m_bIsNormal ? 128 : (unsigned char)clamp( (int)( m_flBaseMetal * 255.0f + 0.5f ), 0, 255 );
+			unsigned char g = m_bIsNormal ? 128 : (unsigned char)clamp( (int)( m_flBaseRough * 255.0f + 0.5f ), 15, 250 );
+			unsigned char b = 255;
+			for ( int y = 0; y < dstH; ++y )
+			{
+				writer.Seek( 0, y );
+				for ( int x = 0; x < dstW; ++x )
+					writer.WritePixel( r, g, b, 255 );
+			}
+			if ( pVTFTexture->MipCount() > 1 )
+				pVTFTexture->GenerateMipmaps();
+			return;
+		}
+
+		int nPixels = dstW * dstH;
+		CUtlVector<float> luma;
+		luma.SetCount( nPixels );
+		double flLumaSum = 0.0;
+		const unsigned char *pRGBA = rgba.Base();
+		for ( int i = 0; i < nPixels; ++i )
+		{
+			float L = ( 0.299f * pRGBA[i * 4 + 0] + 0.587f * pRGBA[i * 4 + 1] + 0.114f * pRGBA[i * 4 + 2] ) * ( 1.0f / 255.0f );
+			luma[i] = L;
+			flLumaSum += L;
+		}
+		float flAvgLuma = (float)( flLumaSum / Max( nPixels, 1 ) );
+
+		if ( m_bIsNormal )
+		{
+			float flStrength = clamp( mat_autopbr_normal_strength.GetFloat(), 0.2f, 5.0f ) * 0.65f;
+			int maskX = dstW - 1;
+			int maskY = dstH - 1;
+
+			for ( int y = 0; y < dstH; ++y )
+			{
+				int ym = ( y - 1 ) & maskY;
+				int yp = ( y + 1 ) & maskY;
+				writer.Seek( 0, y );
+				for ( int x = 0; x < dstW; ++x )
+				{
+					int xm = ( x - 1 ) & maskX;
+					int xp = ( x + 1 ) & maskX;
+
+					float tl = luma[ym * dstW + xm];
+					float t  = luma[ym * dstW + x ];
+					float tr = luma[ym * dstW + xp];
+					float l  = luma[y  * dstW + xm];
+					float r  = luma[y  * dstW + xp];
+					float bl = luma[yp * dstW + xm];
+					float b  = luma[yp * dstW + x ];
+					float br = luma[yp * dstW + xp];
+
+					float dx = ( tl + 2.0f * l + bl ) - ( tr + 2.0f * r + br );
+					float dy = ( tl + 2.0f * t + tr ) - ( bl + 2.0f * b + br );
+
+					float nx = dx * flStrength;
+					float ny = dy * flStrength;
+					float nz = 1.0f;
+					float invLen = 1.0f / sqrtf( nx * nx + ny * ny + nz * nz );
+					nx *= invLen;
+					ny *= invLen;
+					nz *= invLen;
+
+					unsigned char outR = (unsigned char)clamp( (int)( ( nx * 0.5f + 0.5f ) * 255.0f + 0.5f ), 0, 255 );
+					unsigned char outG = (unsigned char)clamp( (int)( ( ny * 0.5f + 0.5f ) * 255.0f + 0.5f ), 0, 255 );
+					unsigned char outB = (unsigned char)clamp( (int)( ( nz * 0.5f + 0.5f ) * 255.0f + 0.5f ), 128, 255 );
+					unsigned char outA = (unsigned char)clamp( (int)( luma[y * dstW + x] * 255.0f + 0.5f ), 0, 255 );
+					writer.WritePixel( outR, outG, outB, outA );
+				}
+			}
+		}
+		else
+		{
+			float flSafeAvg = Max( flAvgLuma, 0.12f );
+			for ( int y = 0; y < dstH; ++y )
+			{
+				writer.Seek( 0, y );
+				for ( int x = 0; x < dstW; ++x )
+				{
+					int idx = y * dstW + x;
+					float L = luma[idx];
+					float flMetal = m_flBaseMetal;
+					float flRough = m_flBaseRough;
+
+					if ( m_bUseAlphaMask )
+					{
+						float flGloss = pRGBA[idx * 4 + 3] * ( 1.0f / 255.0f );
+						flRough = clamp( 0.88f - flGloss * 0.70f, 0.14f, 0.94f );
+						if ( m_flBaseMetal > 0.2f )
+						{
+							flMetal = clamp( 0.15f + flGloss * ( m_flBaseMetal - 0.15f ), 0.0f, 0.95f );
+						}
+					}
+					else
+					{
+						float flDelta = L - flAvgLuma;
+						flRough = clamp( m_flBaseRough - flDelta * 0.22f, 0.14f, 0.95f );
+						if ( m_flBaseMetal > 0.3f && L < flSafeAvg * 0.65f )
+						{
+							flMetal = m_flBaseMetal * 0.65f;
+						}
+					}
+
+					float flAO = clamp( 0.65f + 0.35f * ( L / flSafeAvg ), 0.55f, 1.0f );
+
+					unsigned char outR = (unsigned char)clamp( (int)( flMetal * 255.0f + 0.5f ), 0, 255 );
+					unsigned char outG = (unsigned char)clamp( (int)( flRough * 255.0f + 0.5f ), 20, 245 );
+					unsigned char outB = (unsigned char)clamp( (int)( flAO * 255.0f + 0.5f ), 128, 255 );
+					writer.WritePixel( outR, outG, outB, 255 );
+				}
+			}
+		}
+
+		if ( pVTFTexture->MipCount() > 1 )
+			pVTFTexture->GenerateMipmaps();
+	}
+
+	virtual void Release() { delete this; }
+
+private:
+	char m_szVTFPath[MAX_PATH];
+	int m_nSkipMips;
+	bool m_bIsNormal;
+	float m_flBaseMetal;
+	float m_flBaseRough;
+	bool m_bUseAlphaMask;
+};
+
+static void EnsureDefaultPBRFallbackTextures()
+{
+	if ( !TextureManager()->IsTextureLoaded( "dev/pbr_mraotexture" ) &&
+		 ( !g_pFullFileSystem || !g_pFullFileSystem->FileExists( "materials/dev/pbr_mraotexture.vtf", "GAME" ) ) )
+	{
+		TextureManager()->CreateProceduralTexture( "dev/pbr_mraotexture", TEXTURE_GROUP_OTHER,
+			4, 4, 1, IMAGE_FORMAT_RGBA8888, TEXTUREFLAGS_NOMIP,
+			new CAutoPBRSolidRegenerator( 0, 170, 255, 255 ) );
+	}
+	if ( !TextureManager()->IsTextureLoaded( "dev/flat_normal" ) &&
+		 ( !g_pFullFileSystem || !g_pFullFileSystem->FileExists( "materials/dev/flat_normal.vtf", "GAME" ) ) )
+	{
+		TextureManager()->CreateProceduralTexture( "dev/flat_normal", TEXTURE_GROUP_OTHER,
+			4, 4, 1, IMAGE_FORMAT_RGBA8888, TEXTUREFLAGS_NOMIP | TEXTUREFLAGS_NORMAL,
+			new CAutoPBRSolidRegenerator( 128, 128, 255, 255 ) );
+	}
+}
+
+static bool HasPrefixNoCase( const char *pszStr, const char *pszPrefix )
+{
+	return V_strnicmp( pszStr, pszPrefix, V_strlen( pszPrefix ) ) == 0;
+}
+
+static void ClassifyAutoPBRSurface( const char *pMatName, const char *pSurfProp, KeyValues &kv, float &flMetal, float &flRough, bool &bUseAlphaMask )
+{
+	flMetal = 0.0f;
+	flRough = 0.72f;
+	bUseAlphaMask = ( kv.GetInt( "$basealphaenvmapmask", 0 ) != 0 );
+
+	const char *pHint = ( pSurfProp && pSurfProp[0] ) ? pSurfProp : "";
+
+	bool bIsMetal =
+		V_stristr( pHint, "metal" ) || V_stristr( pHint, "weapon" ) || V_stristr( pHint, "canister" ) ||
+		V_stristr( pHint, "chain" ) || V_stristr( pHint, "computer" ) || V_stristr( pHint, "combine" ) ||
+		V_stristr( pMatName, "metal" ) || V_stristr( pMatName, "steel" ) || V_stristr( pMatName, "iron" ) ||
+		V_stristr( pMatName, "chrome" ) || V_stristr( pMatName, "citadel" ) || V_stristr( pMatName, "combine" ) ||
+		V_stristr( pMatName, "weapons/" ) || V_stristr( pMatName, "strider" ) || V_stristr( pMatName, "gunship" ) ||
+		V_stristr( pMatName, "apc" ) || V_stristr( pMatName, "jeep" ) || V_stristr( pMatName, "airboat" ) ||
+		V_stristr( pMatName, "pipe" ) || V_stristr( pMatName, "vent" ) || V_stristr( pMatName, "barrel" );
+
+	bool bIsGlossy =
+		V_stristr( pHint, "glass" ) || V_stristr( pHint, "tile" ) || V_stristr( pHint, "porcelain" ) ||
+		V_stristr( pHint, "plastic" ) || V_stristr( pHint, "rubber" ) || V_stristr( pHint, "ice" ) ||
+		V_stristr( pMatName, "tile" ) || V_stristr( pMatName, "glass" ) || V_stristr( pMatName, "marble" ) ||
+		V_stristr( pMatName, "plastic" ) || V_stristr( pMatName, "ceramic" ) || V_stristr( pMatName, "wet" );
+
+	bool bIsWood =
+		V_stristr( pHint, "wood" ) || V_stristr( pMatName, "wood" ) || V_stristr( pMatName, "plank" ) ||
+		V_stristr( pMatName, "crate" );
+
+	bool bIsStone =
+		V_stristr( pHint, "concrete" ) || V_stristr( pHint, "brick" ) || V_stristr( pHint, "rock" ) ||
+		V_stristr( pHint, "plaster" ) || V_stristr( pHint, "dirt" ) || V_stristr( pHint, "sand" ) ||
+		V_stristr( pHint, "mud" ) || V_stristr( pHint, "gravel" ) || V_stristr( pHint, "grass" ) ||
+		V_stristr( pMatName, "concrete" ) || V_stristr( pMatName, "brick" ) || V_stristr( pMatName, "plaster" ) ||
+		V_stristr( pMatName, "stone" ) || V_stristr( pMatName, "rock" ) || V_stristr( pMatName, "asphalt" ) ||
+		V_stristr( pMatName, "road" ) || V_stristr( pMatName, "dirt" ) || V_stristr( pMatName, "cliff" );
+
+	if ( bIsMetal )
+	{
+		bool bRusty = ( V_stristr( pMatName, "rust" ) != NULL ) || ( V_stristr( pMatName, "grime" ) != NULL );
+		flMetal = bRusty ? 0.45f : 0.78f;
+		flRough = bRusty ? 0.60f : 0.34f;
+	}
+	else if ( bIsGlossy )
+	{
+		flMetal = 0.04f;
+		flRough = 0.24f;
+	}
+	else if ( bIsWood )
+	{
+		flMetal = 0.0f;
+		flRough = 0.66f;
+	}
+	else if ( bIsStone )
+	{
+		flMetal = 0.0f;
+		flRough = 0.80f;
+	}
+
+	// Respect legacy specular cues ($envmap / $phong / $envmapmask).
+	bool bHasLegacySpec =
+		( kv.FindKey( "$envmap" ) != NULL ) ||
+		( kv.GetInt( "$phong", 0 ) != 0 ) ||
+		( kv.FindKey( "$envmapmask" ) != NULL ) ||
+		( kv.GetInt( "$normalmapalphaenvmapmask", 0 ) != 0 ) ||
+		bUseAlphaMask;
+
+	if ( bHasLegacySpec )
+	{
+		flRough = Min( flRough, bIsMetal ? 0.28f : 0.40f );
+	}
+}
+
+static bool TryApplyAutoPBR( const char *pMatName, char *pszShaderName, int nShaderNameSize, KeyValues &keyValues )
+{
+	if ( !V_stricmp( pszShaderName, "PBR" ) )
+	{
+		EnsureDefaultPBRFallbackTextures();
+		return false;
+	}
+
+	if ( !mat_autopbr_enable.GetBool() || !pMatName || !pMatName[0] )
+		return false;
+
+	bool bIsWorld = ( V_stricmp( pszShaderName, "LightmappedGeneric" ) == 0 );
+	bool bIsModel = ( V_stricmp( pszShaderName, "VertexLitGeneric" ) == 0 );
+	if ( !bIsWorld && !bIsModel )
+		return false;
+
+	// Skip UI, skybox, decals, effects, tools, particles, and character flex-face models.
+	static const char *s_SkipPrefixes[] = {
+		"vgui/", "hud/", "console/", "debug/", "tools/", "skybox/",
+		"sprites/", "effects/", "particle/", "particles/", "decals/",
+		"overlays/", "cable/", "editor/", "dev/", "shadertest/", "lights/",
+		"voice/", "r_", "rt_", "_rt_", "___", "models/effects/",
+		"models/humans/", "models/alyx/", "models/gman/", "models/breen/",
+		"models/kleiner/", "models/barney/", "models/eli/", "models/mossman/",
+		"models/monk/", "models/odessa/"
+	};
+	for ( int i = 0; i < ARRAYSIZE( s_SkipPrefixes ); ++i )
+	{
+		if ( HasPrefixNoCase( pMatName, s_SkipPrefixes[i] ) )
+			return false;
+	}
+
+	const char *pBaseTex = keyValues.GetString( "$basetexture", "" );
+	if ( !pBaseTex || !pBaseTex[0] )
+		return false;
+
+	// Skip features unsupported by pbr_dx9 (translucency, decals, SSBump, terrain blend, proxies, selfillum).
+	if ( keyValues.GetInt( "$translucent", 0 ) != 0 ||
+		 keyValues.GetInt( "$additive", 0 ) != 0 ||
+		 keyValues.GetInt( "$decal", 0 ) != 0 ||
+		 keyValues.GetInt( "$ssbump", 0 ) != 0 ||
+		 keyValues.GetInt( "$selfillum", 0 ) != 0 ||
+		 keyValues.GetInt( "$vertexalpha", 0 ) != 0 ||
+		 keyValues.GetInt( "$vertexcolor", 0 ) != 0 ||
+		 keyValues.FindKey( "$basetexture2" ) != NULL ||
+		 keyValues.FindKey( "$refracttexture" ) != NULL ||
+		 keyValues.FindKey( "Proxies" ) != NULL )
+	{
+		return false;
+	}
+
+	if ( keyValues.GetInt( "$nocull", 0 ) != 0 && keyValues.GetInt( "$alphatest", 0 ) == 0 )
+		return false;
+
+	if ( keyValues.FindKey( "$alpha" ) != NULL && keyValues.GetFloat( "$alpha", 1.0f ) < 0.99f )
+		return false;
+
+	if ( !ShaderSystem()->FindShader( "PBR" ) )
+		return false;
+
+	EnsureDefaultPBRFallbackTextures();
+
+	char szCleanBase[MAX_PATH];
+	NormalizeAutoPBRTexturePath( pBaseTex, szCleanBase, sizeof( szCleanBase ) );
+
+	char szFullVTF[MAX_PATH];
+	int nProcW = 0, nProcH = 0, nSkipMips = 0;
+	bool bCanReadBaseVTF = ProbeAutoPBRBaseVTF( szCleanBase, szFullVTF, sizeof( szFullVTF ), nProcW, nProcH, nSkipMips );
+
+	// 1. Normal map: keep original $bumpmap if present; otherwise generate Sobel normal map from $basetexture.
+	const char *pExistingBump = keyValues.GetString( "$bumpmap", "" );
+	bool bGeneratedNormal = false;
+	if ( ( !pExistingBump || !pExistingBump[0] ) && mat_autopbr_gen_normals.GetBool() && bCanReadBaseVTF )
+	{
+		char szNormName[MAX_PATH];
+		Q_snprintf( szNormName, sizeof( szNormName ), "__autopbr_norm/%s", szCleanBase );
+		if ( !TextureManager()->IsTextureLoaded( szNormName ) )
+		{
+			TextureManager()->CreateProceduralTexture( szNormName, TEXTURE_GROUP_WORLD,
+				nProcW, nProcH, 1, IMAGE_FORMAT_RGBA8888, TEXTUREFLAGS_NORMAL,
+				new CAutoPBRTextureRegenerator( szFullVTF, nSkipMips, true, 0.0f, 0.7f, false ) );
+		}
+		keyValues.SetString( "$bumpmap", szNormName );
+		bGeneratedNormal = true;
+	}
+
+	// 2. Smart MRAO map (R=Metallic, G=Roughness, B=AO) derived from surfaceprop + material cues + albedo detail.
+	const char *pSurfProp = keyValues.GetString( "$surfaceprop", "" );
+	float flMetal = 0.0f, flRough = 0.72f;
+	bool bUseAlphaMask = false;
+	ClassifyAutoPBRSurface( pMatName, pSurfProp, keyValues, flMetal, flRough, bUseAlphaMask );
+
+	if ( bCanReadBaseVTF )
+	{
+		int nMetalBucket = (int)( flMetal * 20.0f + 0.5f );
+		int nRoughBucket = (int)( flRough * 20.0f + 0.5f );
+		char szMraoName[MAX_PATH];
+		Q_snprintf( szMraoName, sizeof( szMraoName ), "__autopbr_mrao/%s_%d_%d_%d", szCleanBase, nMetalBucket, nRoughBucket, bUseAlphaMask ? 1 : 0 );
+		if ( !TextureManager()->IsTextureLoaded( szMraoName ) )
+		{
+			TextureManager()->CreateProceduralTexture( szMraoName, TEXTURE_GROUP_WORLD,
+				nProcW, nProcH, 1, IMAGE_FORMAT_RGBA8888, 0,
+				new CAutoPBRTextureRegenerator( szFullVTF, nSkipMips, false, flMetal, flRough, bUseAlphaMask ) );
+		}
+		keyValues.SetString( "$mraotexture", szMraoName );
+	}
+	else
+	{
+		int nMetalByte = clamp( (int)( flMetal * 255.0f + 0.5f ), 0, 255 );
+		int nRoughByte = clamp( (int)( flRough * 255.0f + 0.5f ), 20, 245 );
+		char szSolidMrao[64];
+		Q_snprintf( szSolidMrao, sizeof( szSolidMrao ), "__autopbr_mrao_solid_%d_%d", nMetalByte, nRoughByte );
+		if ( !TextureManager()->IsTextureLoaded( szSolidMrao ) )
+		{
+			TextureManager()->CreateProceduralTexture( szSolidMrao, TEXTURE_GROUP_OTHER,
+				4, 4, 1, IMAGE_FORMAT_RGBA8888, TEXTUREFLAGS_NOMIP,
+				new CAutoPBRSolidRegenerator( (unsigned char)nMetalByte, (unsigned char)nRoughByte, 255, 255 ) );
+		}
+		keyValues.SetString( "$mraotexture", szSolidMrao );
+	}
+
+	// 3. Configure PBR flags for models vs brushes.
+	if ( bIsModel )
+	{
+		keyValues.SetInt( "$model", 1 );
+	}
+	if ( !keyValues.FindKey( "$envmap" ) )
+	{
+		keyValues.SetString( "$envmap", "env_cubemap" );
+	}
+	if ( bIsWorld && bGeneratedNormal && mat_autopbr_parallax.GetBool() )
+	{
+		keyValues.SetInt( "$parallax", 1 );
+		keyValues.SetFloat( "$parallaxdepth", 0.008f );
+	}
+
+	V_strncpy( pszShaderName, "PBR", nShaderNameSize );
+	return true;
+}
+
+//-----------------------------------------------------------------------------
 // Hooks up the shader
 //-----------------------------------------------------------------------------
 KeyValues* CMaterial::InitializeShader( KeyValues &keyValues, KeyValues &patchKeyValues, int nFindContext )
@@ -1467,6 +1998,7 @@ KeyValues* CMaterial::InitializeShader( KeyValues &keyValues, KeyValues &patchKe
 		// can't pass a stable reference to the key values name around
 		// naive leaf functions can cause KV system to re-alloc
 		V_strncpy( szShaderName, pShaderName, sizeof( szShaderName ) );
+		TryApplyAutoPBR( GetName(), szShaderName, sizeof( szShaderName ), keyValues );
 		pShaderName = szShaderName;
 	}
 

@@ -1059,6 +1059,9 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 	m_pSunShadows = new CheckButton( this, "SunShadowsButton", "" );
 	m_pSunShadows->SetText( IsSunShadowChineseUI() ? L"实时太阳动态阴影" : L"Real-Time Dynamic Sun Shadows" );
 	m_pSunShadows->AddActionSignalTarget( this );
+	m_pAutoPBR = new CheckButton( this, "AutoPBRButton", "" );
+	m_pAutoPBR->SetText( IsSunShadowChineseUI() ? L"自动 PBR 材质增强 (含法线)" : L"Auto PBR Materials (with Normals)" );
+	m_pAutoPBR->AddActionSignalTarget( this );
 
 	char pszAspectName[3][64];
 	const wchar_t *unicodeText = g_pVGuiLocalize->Find("#GameUI_AspectNormal");
@@ -1167,6 +1170,10 @@ COptionsSubVideo::COptionsSubVideo(vgui::Panel *parent) : PropertyPage(parent, N
 	if ( m_pSunShadows )
 	{
 		m_pSunShadows->SetVisible( true );
+	}
+	if ( m_pAutoPBR )
+	{
+		m_pAutoPBR->SetVisible( true );
 	}
 	
 	// if VR mode isn't available, disable the dropdown
@@ -1447,6 +1454,13 @@ void COptionsSubVideo::OnResetData()
 		m_pSunShadows->SetSelected( bSupportsDepth && r_sunshadow_enable.IsValid() && r_sunshadow_enable.GetBool() );
 	}
 
+	if ( m_pAutoPBR )
+	{
+		ConVarRef mat_autopbr_enable( "mat_autopbr_enable" );
+		m_pAutoPBR->SetEnabled( mat_autopbr_enable.IsValid() );
+		m_pAutoPBR->SetSelected( mat_autopbr_enable.IsValid() && mat_autopbr_enable.GetBool() );
+	}
+
     SetCurrentResolutionComboItem();
 
 	bool bVREnabled = config.m_nVRModeAdapter != -1;
@@ -1652,6 +1666,18 @@ void COptionsSubVideo::OnApplyChanges()
 		}
 	}
 
+	if ( m_pAutoPBR && m_pAutoPBR->IsEnabled() )
+	{
+		bool bWantAutoPBR = m_pAutoPBR->IsSelected();
+		ConVarRef mat_autopbr_enable( "mat_autopbr_enable" );
+		if ( !mat_autopbr_enable.IsValid() || mat_autopbr_enable.GetBool() != bWantAutoPBR )
+		{
+			char szPbrCmd[64];
+			Q_snprintf( szPbrCmd, sizeof( szPbrCmd ), "mat_autopbr_enable %d\n", bWantAutoPBR ? 1 : 0 );
+			engine->ClientCmd_Unrestricted( szPbrCmd );
+		}
+	}
+
 	engine->ClientCmd_Unrestricted( "mat_savechanges\n" );
 
 }
@@ -1709,6 +1735,26 @@ void COptionsSubVideo::PerformLayout()
 			if ( sh < 24 )
 				sh = 24;
 			m_pSunShadows->SetBounds( sx, sy, targetW, sh );
+			if ( m_pAutoPBR )
+			{
+				int pbrY = sy + sh + 4;
+				if ( m_pAdvanced )
+				{
+					int ax = 0, ay = 0, aw = 0, ah = 0;
+					m_pAdvanced->GetBounds( ax, ay, aw, ah );
+					if ( ay > 0 && pbrY + sh > ay - 4 )
+					{
+						// Keep both checkboxes neatly stacked above the Advanced button.
+						int newSunY = ay - ( sh * 2 + 8 );
+						if ( newSunY >= 8 )
+						{
+							m_pSunShadows->SetBounds( sx, newSunY, targetW, sh );
+							pbrY = newSunY + sh + 4;
+						}
+					}
+				}
+				m_pAutoPBR->SetBounds( sx, pbrY, targetW, sh );
+			}
 		}
 	}
 

@@ -48,6 +48,7 @@ typedef int SOCKET;
 #include "convar.h"
 #include "materialsystem/shader_vcs_version.h"
 #include "shadercompat.h"
+#include "pbr_embedded_vcs.h"
 #include "tier1/lzmaDecoder.h"
 #include "tier1/utlmap.h"
 
@@ -2584,15 +2585,22 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 	ShaderHeader_t *pHeader = &pFileCache->m_Header;
 
 	FileHandle_t hFile = FILESYSTEM_INVALID_HANDLE;
+	const unsigned char *pEmbeddedVCS = NULL;
+	int nEmbeddedVCSSize = 0;
+
 	if ( pFileCache->IsValid() )
 	{
 		// using cached header, just open file, no read of header needed
 		hFile = OpenFileAndLoadHeader( m_ShaderSymbolTable.String( pFileCache->m_Filename ), NULL );
 		if ( hFile == FILESYSTEM_INVALID_HANDLE )
 		{
-			// shouldn't happen
-			Assert( 0 );
-			return false;
+			pEmbeddedVCS = FindEmbeddedPBRShaderVCS( pName, nEmbeddedVCSSize );
+			if ( !pEmbeddedVCS )
+			{
+				// shouldn't happen
+				Assert( 0 );
+				return false;
+			}
 		}
 	}
 	else
@@ -2621,9 +2629,21 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 			hFile = OpenFileAndLoadHeader( filename, pHeader );
 			if ( hFile == FILESYSTEM_INVALID_HANDLE )
 			{
-				lookup.m_Flags |= SHADER_FAILED_LOAD;
-				Warning( "Couldn't load %s shader %s\n", bVertexShader ? "vertex" : "pixel", pName );
-				return false;
+				pEmbeddedVCS = FindEmbeddedPBRShaderVCS( pName, nEmbeddedVCSSize );
+				if ( pEmbeddedVCS && nEmbeddedVCSSize >= (int)sizeof( ShaderHeader_t ) )
+				{
+					memcpy( pHeader, pEmbeddedVCS, sizeof( ShaderHeader_t ) );
+					if ( pHeader->m_nVersion != 5 && pHeader->m_nVersion != 6 )
+					{
+						pEmbeddedVCS = NULL;
+					}
+				}
+				if ( !pEmbeddedVCS )
+				{
+					lookup.m_Flags |= SHADER_FAILED_LOAD;
+					Warning( "Couldn't load %s shader %s\n", bVertexShader ? "vertex" : "pixel", pName );
+					return false;
+				}
 			}
 		}
 
@@ -2631,7 +2651,7 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 
 		// The 20th Anniversary VCS files use updated dynamic combo layouts for
 		// some shaders while the compiled stdshader combo tables remain legacy.
-		pFileCache->m_pDynamicComboCompat = FindShaderDynamicComboCompat( pName );
+		pFileCache->m_pDynamicComboCompat = pEmbeddedVCS ? NULL : FindShaderDynamicComboCompat( pName );
 		if ( pFileCache->m_pDynamicComboCompat &&
 			 ( pFileCache->m_pDynamicComboCompat->m_nLegacyDynamicCombos == pFileCache->m_pDynamicComboCompat->m_nModernDynamicCombos ||
 			   pHeader->m_nDynamicCombos != (uint32)pFileCache->m_pDynamicComboCompat->m_nModernDynamicCombos ) )
@@ -2643,7 +2663,29 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 		pFileCache->m_Filename = m_ShaderSymbolTable.AddString( filename );
 		pFileCache->m_bVertexShader = bVertexShader;
 
-		if ( pFileCache->IsOldVersion() )
+		if ( pEmbeddedVCS )
+		{
+			int nOffset = (int)sizeof( ShaderHeader_t );
+			int nRecBytes = pHeader->m_nNumStaticCombos * (int)sizeof( StaticComboRecord_t );
+			pFileCache->m_StaticComboRecords.EnsureCount( pHeader->m_nNumStaticCombos );
+			if ( nOffset + nRecBytes <= nEmbeddedVCSSize )
+			{
+				memcpy( pFileCache->m_StaticComboRecords.Base(), pEmbeddedVCS + nOffset, nRecBytes );
+				nOffset += nRecBytes;
+			}
+			if ( pFileCache->IsVersion6() && nOffset + (int)sizeof( int ) <= nEmbeddedVCSSize )
+			{
+				int nNumDups = 0;
+				memcpy( &nNumDups, pEmbeddedVCS + nOffset, sizeof( nNumDups ) );
+				nOffset += (int)sizeof( nNumDups );
+				if ( nNumDups > 0 && nOffset + nNumDups * (int)sizeof( StaticComboAliasRecord_t ) <= nEmbeddedVCSSize )
+				{
+					pFileCache->m_StaticComboDupRecords.EnsureCount( nNumDups );
+					memcpy( pFileCache->m_StaticComboDupRecords.Base(), pEmbeddedVCS + nOffset, nNumDups * sizeof( StaticComboAliasRecord_t ) );
+				}
+			}
+		}
+		else if ( pFileCache->IsOldVersion() )
 		{ 
 			int referenceComboSize = ((ShaderHeader_t_v4 *)pHeader)->m_nDiffReferenceSize;
 			if ( referenceComboSize )
@@ -2734,7 +2776,8 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 		int nStaticComboIdx = pFileCache->FindCombo( nStaticComboID );
 		if ( nStaticComboIdx == -1 )
 		{
-			g_pFullFileSystem->Close( hFile );
+			if ( hFile != FILESYSTEM_INVALID_HANDLE )
+				g_pFullFileSystem->Close( hFile );
 			lookup.m_Flags |= SHADER_FAILED_LOAD;
 			Warning( "Shader '%s' - Couldn't load combo %d of shader (dyn=%d)\n", m_ShaderSymbolTable.String( pFileCache->m_Filename ), lookup.m_nStaticIndex, pFileCache->m_Header.m_nDynamicCombos );
 			return false;
@@ -2742,6 +2785,23 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 
 		nStartingOffset = pFileCache->m_StaticComboRecords[nStaticComboIdx].m_nFileOffset;
 		nEndingOffset = pFileCache->m_StaticComboRecords[nStaticComboIdx+1].m_nFileOffset;
+	}
+
+	if ( pEmbeddedVCS )
+	{
+		if ( nStartingOffset < 0 || nEndingOffset > nEmbeddedVCSSize || nEndingOffset < nStartingOffset )
+		{
+			lookup.m_Flags |= SHADER_FAILED_LOAD;
+			Warning( "Embedded shader '%s' - Invalid combo offset [%d, %d)\n", pName, nStartingOffset, nEndingOffset );
+			return false;
+		}
+		lookup.m_nDataOffset = 0;
+		bool bOK = CreateDynamicCombos_Ver5( &lookup, const_cast<uint8*>( pEmbeddedVCS + nStartingOffset ), debugLabel );
+		if ( !bOK )
+		{
+			lookup.m_Flags |= SHADER_FAILED_LOAD;
+		}
+		return bOK;
 	}
 
 	// align offsets for unbuffered optimal i/o - fastest i/o possible

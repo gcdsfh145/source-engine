@@ -67,6 +67,7 @@ private:
 	vgui::Button		*m_pBenchmark;
 	vgui::CheckButton	*m_pHDContent;
 	vgui::CheckButton	*m_pSunShadows;
+	vgui::CheckButton	*m_pAutoPBR;
 
 	vgui::DHANDLE<class COptionsSubVideoAdvancedDlg> m_hOptionsSubVideoAdvancedDlg;
 	vgui::DHANDLE<class CGammaDialog> m_hGammaDialog;

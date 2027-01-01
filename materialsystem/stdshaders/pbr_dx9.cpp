@@ -294,7 +294,12 @@ BEGIN_VS_SHADER(PBR, "PBR shader")
                 useParallax = 0;
             }
 
-            if (!g_pHardwareConfig->SupportsShaderModel_3_0() || mat_pbr_force_20b.GetBool())
+#if defined( DXVK_NATIVE )
+            bool bUseSM30 = !mat_pbr_force_20b.GetBool();
+#else
+            bool bUseSM30 = g_pHardwareConfig->SupportsShaderModel_3_0() && !mat_pbr_force_20b.GetBool();
+#endif
+            if (!bUseSM30)
             {
                 // Setting up static vertex shader
                 DECLARE_STATIC_VERTEX_SHADER(pbr_vs20b);
@@ -380,7 +385,7 @@ BEGIN_VS_SHADER(PBR, "PBR shader")
             }
 
             // Setting up normal map
-            if (bHasNormalTexture)
+            if (bHasNormalTexture && !params[info.bumpMap]->GetTextureValue()->IsError())
             {
                 BindTexture(SAMPLER_NORMAL, info.bumpMap, 0);
             }
@@ -390,13 +395,13 @@ BEGIN_VS_SHADER(PBR, "PBR shader")
             }
 
             // Setting up mrao map
-            if (bHasMraoTexture)
+            if (bHasMraoTexture && !params[info.mraoTexture]->GetTextureValue()->IsError())
             {
                 BindTexture(SAMPLER_MRAO, info.mraoTexture, 0);
             }
             else
             {
-                pShaderAPI->BindStandardTexture(SAMPLER_MRAO, TEXTURE_WHITE);
+                pShaderAPI->BindStandardTexture(SAMPLER_MRAO, TEXTURE_GREY);
             }
 
             if (bHasSpecularTexture)
@@ -489,7 +494,12 @@ BEGIN_VS_SHADER(PBR, "PBR shader")
             // Setting lightmap texture
             s_pShaderAPI->BindStandardTexture(SAMPLER_LIGHTMAP, TEXTURE_LIGHTMAP_BUMPED);
 
-            if (!g_pHardwareConfig->SupportsShaderModel_3_0() || mat_pbr_force_20b.GetBool())
+#if defined( DXVK_NATIVE )
+            bool bUseSM30 = !mat_pbr_force_20b.GetBool();
+#else
+            bool bUseSM30 = g_pHardwareConfig->SupportsShaderModel_3_0() && !mat_pbr_force_20b.GetBool();
+#endif
+            if (!bUseSM30)
             {
                 // Setting up dynamic vertex shader
                 DECLARE_DYNAMIC_VERTEX_SHADER(pbr_vs20b);
