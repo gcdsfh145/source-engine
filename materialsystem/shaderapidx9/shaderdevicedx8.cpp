@@ -897,14 +897,24 @@ bool CShaderDeviceMgrDx8::ComputeCapsFromD3D( HardwareCaps_t *pCaps, int nAdapte
 	pCaps->m_bSupportsGLMixedSizeTargets = caps.MixedSizeTargets != 0; 	
 #endif
 	
-	// Query for SRGB support as needed for our DX 9 stuff
+	// Query for SRGB support as needed for our DX 9 stuff.
+	// On mobile GPUs without native BC/DXT support (ARM Mali / Immortalis),
+	// D3DFMT_DXT1 is unavailable and Source decompresses textures on CPU into
+	// A8R8G8B8/X8R8G8B8, so only require DXT1 sRGB when compressed textures are supported.
 	if ( IsPC() || !IsX360() )
 	{
-		pCaps->m_SupportsSRGB = ( D3D()->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_QUERY_SRGBREAD, D3DRTYPE_TEXTURE, D3DFMT_DXT1 ) == S_OK);
+		if ( pCaps->m_SupportsCompressedTextures == COMPRESSED_TEXTURES_ON )
+		{
+			pCaps->m_SupportsSRGB = ( D3D()->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_QUERY_SRGBREAD, D3DRTYPE_TEXTURE, D3DFMT_DXT1 ) == S_OK );
+		}
+		else
+		{
+			pCaps->m_SupportsSRGB = true;
+		}
 
 		if ( pCaps->m_SupportsSRGB )
 		{
-			pCaps->m_SupportsSRGB = ( D3D()->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_QUERY_SRGBREAD | D3DUSAGE_QUERY_SRGBWRITE, D3DRTYPE_TEXTURE, D3DFMT_A8R8G8B8 ) == S_OK);
+			pCaps->m_SupportsSRGB = ( D3D()->CheckDeviceFormat( nAdapter, DX8_DEVTYPE, D3DFMT_X8R8G8B8, D3DUSAGE_QUERY_SRGBREAD | D3DUSAGE_QUERY_SRGBWRITE, D3DRTYPE_TEXTURE, D3DFMT_A8R8G8B8 ) == S_OK );
 		}
 	}
 	else

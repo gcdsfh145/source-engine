@@ -110,6 +110,20 @@ static void CrashHandler( int sig, siginfo_t *si, void *uc)
 	snprintf(message, sizeof(message), "Signal=%d, errno=%d, code=%d, addr=0x%" PRIXPTR "\n", sig, si->si_errno, si->si_code, (uintptr_t)si->si_addr);
 	Log(message);
 
+	if ( signal_mcontext )
+	{
+		if ( signal_mcontext->pc )
+		{
+			Log("Fault PC:\n");
+			printPC( (void*)(uintptr_t)signal_mcontext->pc );
+		}
+		if ( signal_mcontext->regs[30] )
+		{
+			Log("Fault LR:\n");
+			printPC( (void*)(uintptr_t)signal_mcontext->regs[30] );
+		}
+	}
+
 	for( int i = 0; i < bt.count; i++ )
 	{
 		printPC( (void*)bt.frames[i] );
