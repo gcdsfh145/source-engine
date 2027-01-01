@@ -382,6 +382,24 @@ void C_EntityFlame::Simulate( void )
 	if ( gpGlobals->frametime <= 0.0f )
 		return;
 
+	extern ConVar r_dlight_enhance;
+	if ( r_dlight_enhance.GetBool() )
+	{
+		dlight_t *dl = effects->CL_AllocDlight( index );
+		if ( dl )
+		{
+			dl->origin = GetAbsOrigin();
+			dl->origin[2] += 18.0f;
+			dl->color.r = 255;
+			dl->color.g = 162;
+			dl->color.b = 42;
+			dl->color.exponent = 1;
+			dl->radius = random->RandomFloat( 250.0f, 320.0f );
+			dl->die = gpGlobals->curtime + 0.05f;
+		}
+		return;
+	}
+
 #ifdef HL2_EPISODIC 
 
 	if ( IsEffectActive(EF_BRIGHTLIGHT) || IsEffectActive(EF_DIMLIGHT) )

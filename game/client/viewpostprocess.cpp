@@ -2216,11 +2216,16 @@ static ConVar mat_postprocess_y( "mat_postprocess_y", "1" );
 
 extern bool GetClientSunPostFXInfo( Vector &vOutToSunDir, Vector &vOutSunColor, float &flOutSunStrength );
 
-static ConVar r_postfx_modern( "r_postfx_modern", "1", FCVAR_ARCHIVE, "Enable Modern PostFX pass (SSAO + ACES Filmic + Sun Shafts + CAS Sharpening)." );
+static ConVar r_postfx_modern( "r_postfx_modern", "1", FCVAR_ARCHIVE, "Enable Modern PostFX pipeline (SSAO + Atmosphere + GodRays + Bloom + ACES + FXAA + CAS)." );
 static ConVar r_postfx_ssao( "r_postfx_ssao", "0.70", FCVAR_ARCHIVE, "Modern PostFX SSAO strength (0.0 - 1.5)." );
 static ConVar r_postfx_ssao_radius( "r_postfx_ssao_radius", "0.018", FCVAR_ARCHIVE, "Modern PostFX SSAO sampling radius." );
+static ConVar r_postfx_atmo( "r_postfx_atmo", "0.60", FCVAR_ARCHIVE, "Modern PostFX Atmospheric Scattering / Aerial Perspective strength (0.0 - 1.5)." );
 static ConVar r_postfx_aces( "r_postfx_aces", "0.75", FCVAR_ARCHIVE, "Modern PostFX ACES Filmic tonemapping blend (0.0 - 1.0)." );
 static ConVar r_postfx_cas( "r_postfx_cas", "0.40", FCVAR_ARCHIVE, "Modern PostFX Contrast-Adaptive Sharpening strength (0.0 - 1.0)." );
+static ConVar r_postfx_fxaa( "r_postfx_fxaa", "1.00", FCVAR_ARCHIVE, "Modern PostFX FXAA 3.11 edge anti-aliasing strength (0.0 - 1.0)." );
+static ConVar r_postfx_bloom( "r_postfx_bloom", "0.45", FCVAR_ARCHIVE, "Modern PostFX soft-knee threshold HDR Bloom strength (0.0 - 1.5)." );
+static ConVar r_postfx_bloom_threshold( "r_postfx_bloom_threshold", "0.80", FCVAR_ARCHIVE, "Modern PostFX Bloom bright-pass threshold (0.35 - 0.94)." );
+static ConVar r_postfx_bloom_radius( "r_postfx_bloom_radius", "2.20", FCVAR_ARCHIVE, "Modern PostFX Bloom halo radius in pixels (1.2 - 5.0)." );
 static ConVar r_postfx_godrays( "r_postfx_godrays", "0.55", FCVAR_ARCHIVE, "Modern PostFX Screen-Space Sun Shafts / God Rays strength (0.0 - 1.5)." );
 static ConVar r_postfx_vignette( "r_postfx_vignette", "0.12", FCVAR_ARCHIVE, "Modern PostFX subtle vignette strength (0.0 - 0.5)." );
 static ConVar r_postfx_exposure( "r_postfx_exposure", "1.12", FCVAR_ARCHIVE, "Modern PostFX ACES exposure boost (0.5 - 2.0)." );
@@ -2255,6 +2260,28 @@ static IMaterial *GetOrCreateModernPostFXMaterial( bool bUseFB1ForColor )
 	return pMat;
 }
 
+static IMaterial *GetOrCreateModernAABloomMaterial()
+{
+	static CMaterialReference s_MatAABloom;
+	if ( s_MatAABloom.IsValid() )
+		return s_MatAABloom;
+
+	KeyValues *pKV = new KeyValues( "screenspace_general" );
+	pKV->SetString( "$pixshader", "modern_aa_bloom_ps30" );
+	pKV->SetString( "$basetexture", "_rt_FullFrameFB" );
+	pKV->SetInt( "$linearread_basetexture", 1 );
+	pKV->SetInt( "$linearwrite", 1 );
+	pKV->SetInt( "$copyalpha", 0 );
+	pKV->SetInt( "$ignorez", 1 );
+
+	IMaterial *pMat = materials->CreateMaterial( "__modern_aa_bloom_fb0", pKV );
+	if ( pMat )
+	{
+		s_MatAABloom.Init( pMat );
+	}
+	return pMat;
+}
+
 static void SetMatFloatParam( IMaterial *pMat, const char *pParam, float flVal )
 {
 	bool bFound = false;
@@ -2273,97 +2300,156 @@ static void DoModernPostFX( IMatRenderContext *pRenderContext, int x, int y, int
 	if ( w <= 0 || h <= 0 )
 		return;
 
-	bool bUseFB1ForColor = false;
-	if ( bDepthAlreadyInFB0 )
+	float flSSAO   = clamp( r_postfx_ssao.GetFloat(), 0.0f, 1.5f );
+	float flACES   = clamp( r_postfx_aces.GetFloat(), 0.0f, 1.0f );
+	float flAtmoCfg = clamp( r_postfx_atmo.GetFloat(), 0.0f, 1.5f );
+	float flGodrayCfg = clamp( r_postfx_godrays.GetFloat(), 0.0f, 1.5f );
+	float flVig    = clamp( r_postfx_vignette.GetFloat(), 0.0f, 0.5f );
+	int   nDebug   = r_postfx_debug.GetInt();
+
+	float flFXAA   = clamp( r_postfx_fxaa.GetFloat(), 0.0f, 1.0f );
+	float flBloom  = clamp( r_postfx_bloom.GetFloat(), 0.0f, 1.5f );
+	float flCAS    = clamp( r_postfx_cas.GetFloat(), 0.0f, 1.0f );
+
+	bool bRunPass1 = ( nDebug > 0 ) || ( flSSAO > 0.001f ) || ( flACES > 0.001f ) ||
+	                 ( flAtmoCfg > 0.001f ) || ( flGodrayCfg > 0.001f ) || ( flVig > 0.001f );
+	bool bRunPass2 = ( nDebug == 0 ) && ( ( flFXAA > 0.001f ) || ( flBloom > 0.001f ) || ( flCAS > 0.001f ) );
+
+	if ( !bRunPass1 && !bRunPass2 )
+		return;
+
+	IClientRenderable *pWorldRenderable = GetClientWorldEntity() ? GetClientWorldEntity()->GetClientRenderable() : NULL;
+
+	// -------------------------------------------------------------------------
+	// Pass 1: Depth-Aware SSAO + Atmospheric Scattering + Sun Shafts + ACES
+	// -------------------------------------------------------------------------
+	if ( bRunPass1 )
 	{
-		ITexture *pFB1 = materials->FindTexture( "_rt_FullFrameFB1", TEXTURE_GROUP_RENDER_TARGET, false );
-		if ( pFB1 && !pFB1->IsError() )
+		bool bUseFB1ForColor = false;
+		if ( bDepthAlreadyInFB0 )
 		{
-			UpdateScreenEffectTexture( 1, x, y, w, h, false );
-			bUseFB1ForColor = true;
+			ITexture *pFB1 = materials->FindTexture( "_rt_FullFrameFB1", TEXTURE_GROUP_RENDER_TARGET, false );
+			if ( pFB1 && !pFB1->IsError() )
+			{
+				UpdateScreenEffectTexture( 1, x, y, w, h, false );
+				bUseFB1ForColor = true;
+			}
+			else
+			{
+				UpdateScreenEffectTexture( 0, x, y, w, h, true );
+				bUseFB1ForColor = false;
+			}
 		}
 		else
 		{
 			UpdateScreenEffectTexture( 0, x, y, w, h, true );
 			bUseFB1ForColor = false;
 		}
-	}
-	else
-	{
-		UpdateScreenEffectTexture( 0, x, y, w, h, true );
-		bUseFB1ForColor = false;
-	}
 
-	IMaterial *pMat = GetOrCreateModernPostFXMaterial( bUseFB1ForColor );
-	if ( !pMat || pMat->IsErrorMaterial() )
-		return;
-
-	ITexture *pColorTex = materials->FindTexture( bUseFB1ForColor ? "_rt_FullFrameFB1" : "_rt_FullFrameFB", TEXTURE_GROUP_RENDER_TARGET );
-	if ( !pColorTex || pColorTex->IsError() )
-		return;
-
-	// Compute screen-space sun coordinates & visibility for God Rays.
-	float flSunU = 0.5f;
-	float flSunV = 0.25f;
-	float flGodrayAmt = 0.0f;
-	Vector vSunColor( 1.0f, 0.94f, 0.82f );
-
-	float flGodrayCfg = clamp( r_postfx_godrays.GetFloat(), 0.0f, 1.5f );
-	if ( flGodrayCfg > 0.001f )
-	{
-		Vector vToSunDir;
-		float flSunStrength = 0.0f;
-		if ( GetClientSunPostFXInfo( vToSunDir, vSunColor, flSunStrength ) && flSunStrength > 0.05f )
+		IMaterial *pMat = GetOrCreateModernPostFXMaterial( bUseFB1ForColor );
+		ITexture *pColorTex = materials->FindTexture( bUseFB1ForColor ? "_rt_FullFrameFB1" : "_rt_FullFrameFB", TEXTURE_GROUP_RENDER_TARGET );
+		if ( pMat && !pMat->IsErrorMaterial() && pColorTex && !pColorTex->IsError() )
 		{
-			Vector vCamFwd = MainViewForward();
-			float flDot = DotProduct( vCamFwd, vToSunDir );
-			if ( flDot > 0.15f )
-			{
-				Vector vSunWorld = MainViewOrigin() + vToSunDir * 8192.0f;
-				Vector vClip;
-				Vector3DMultiplyPositionProjective( engine->WorldToScreenMatrix(), vSunWorld, vClip );
-				flSunU = vClip.x * 0.5f + 0.5f;
-				flSunV = 0.5f - vClip.y * 0.5f;
+			// Compute screen-space sun coordinates, sun alignment, and outdoor strength
+			float flSunU = 0.5f;
+			float flSunV = 0.25f;
+			float flGodrayAmt = 0.0f;
+			float flAtmoAmt = 0.0f;
+			float flSunDot = 0.0f;
+			Vector vSunColor( 1.0f, 0.94f, 0.82f );
 
-				float flFacing = clamp( ( flDot - 0.15f ) / 0.55f, 0.0f, 1.0f );
-				flGodrayAmt = flGodrayCfg * flSunStrength * flFacing;
+			Vector vToSunDir;
+			float flSunStrength = 0.0f;
+			if ( GetClientSunPostFXInfo( vToSunDir, vSunColor, flSunStrength ) && flSunStrength > 0.03f )
+			{
+				Vector vCamFwd = MainViewForward();
+				flSunDot = clamp( DotProduct( vCamFwd, vToSunDir ), -1.0f, 1.0f );
+
+				// Atmospheric aerial perspective scales smoothly with outdoor sky visibility
+				flAtmoAmt = flAtmoCfg * clamp( flSunStrength, 0.0f, 1.0f );
+
+				if ( flSunDot > 0.15f )
+				{
+					Vector vSunWorld = MainViewOrigin() + vToSunDir * 8192.0f;
+					Vector vClip;
+					Vector3DMultiplyPositionProjective( engine->WorldToScreenMatrix(), vSunWorld, vClip );
+					flSunU = vClip.x * 0.5f + 0.5f;
+					flSunV = 0.5f - vClip.y * 0.5f;
+
+					if ( flGodrayCfg > 0.001f )
+					{
+						float flFacing = clamp( ( flSunDot - 0.15f ) / 0.55f, 0.0f, 1.0f );
+						flGodrayAmt = flGodrayCfg * flSunStrength * flFacing;
+					}
+				}
 			}
+
+			float flAspect = (float)w / (float)Max( h, 1 );
+
+			SetMatFloatParam( pMat, "$c0_x", flSSAO );
+			SetMatFloatParam( pMat, "$c0_y", clamp( r_postfx_ssao_radius.GetFloat(), 0.004f, 0.05f ) );
+			SetMatFloatParam( pMat, "$c0_z", flACES );
+			SetMatFloatParam( pMat, "$c0_w", flAtmoAmt );
+
+			SetMatFloatParam( pMat, "$c1_x", flSunU );
+			SetMatFloatParam( pMat, "$c1_y", flSunV );
+			SetMatFloatParam( pMat, "$c1_z", flGodrayAmt );
+			SetMatFloatParam( pMat, "$c1_w", flVig );
+
+			SetMatFloatParam( pMat, "$c2_x", vSunColor.x );
+			SetMatFloatParam( pMat, "$c2_y", vSunColor.y );
+			SetMatFloatParam( pMat, "$c2_z", vSunColor.z );
+			SetMatFloatParam( pMat, "$c2_w", clamp( r_postfx_exposure.GetFloat(), 0.5f, 2.0f ) );
+
+			SetMatFloatParam( pMat, "$c3_x", flAspect );
+			SetMatFloatParam( pMat, "$c3_y", flSunDot );
+			SetMatFloatParam( pMat, "$c3_z", clamp( r_postfx_saturation.GetFloat(), 0.5f, 1.5f ) );
+			SetMatFloatParam( pMat, "$c3_w", (float)nDebug );
+
+			int nTexW = pColorTex->GetActualWidth();
+			int nTexH = pColorTex->GetActualHeight();
+
+			pRenderContext->DrawScreenSpaceRectangle(
+				pMat,
+				x, y, w, h,
+				0.0f, 0.0f, (float)( nTexW - 1 ), (float)( nTexH - 1 ),
+				nTexW, nTexH,
+				pWorldRenderable );
 		}
 	}
 
-	static ConVarRef r_destalpharange_ref( "r_destalpharange" );
-	float flDepthRange = r_destalpharange_ref.IsValid() ? clamp( r_destalpharange_ref.GetFloat(), 192.0f, 8192.0f ) : 1536.0f;
-	float flAspect = (float)w / (float)Max( h, 1 );
+	// -------------------------------------------------------------------------
+	// Pass 2: Display-Space FXAA 3.11 + CAS Sharpening + Modern Threshold Bloom
+	// -------------------------------------------------------------------------
+	if ( bRunPass2 )
+	{
+		UpdateScreenEffectTexture( 0, x, y, w, h, true );
 
-	SetMatFloatParam( pMat, "$c0_x", clamp( r_postfx_ssao.GetFloat(), 0.0f, 1.5f ) );
-	SetMatFloatParam( pMat, "$c0_y", clamp( r_postfx_ssao_radius.GetFloat(), 0.004f, 0.05f ) );
-	SetMatFloatParam( pMat, "$c0_z", clamp( r_postfx_aces.GetFloat(), 0.0f, 1.0f ) );
-	SetMatFloatParam( pMat, "$c0_w", clamp( r_postfx_cas.GetFloat(), 0.0f, 1.0f ) );
+		IMaterial *pMatAA = GetOrCreateModernAABloomMaterial();
+		ITexture *pFB0 = materials->FindTexture( "_rt_FullFrameFB", TEXTURE_GROUP_RENDER_TARGET );
+		if ( pMatAA && !pMatAA->IsErrorMaterial() && pFB0 && !pFB0->IsError() )
+		{
+			SetMatFloatParam( pMatAA, "$c0_x", flFXAA );
+			SetMatFloatParam( pMatAA, "$c0_y", flBloom );
+			SetMatFloatParam( pMatAA, "$c0_z", clamp( r_postfx_bloom_threshold.GetFloat(), 0.35f, 0.94f ) );
+			SetMatFloatParam( pMatAA, "$c0_w", flCAS );
 
-	SetMatFloatParam( pMat, "$c1_x", flSunU );
-	SetMatFloatParam( pMat, "$c1_y", flSunV );
-	SetMatFloatParam( pMat, "$c1_z", flGodrayAmt );
-	SetMatFloatParam( pMat, "$c1_w", clamp( r_postfx_vignette.GetFloat(), 0.0f, 0.5f ) );
+			SetMatFloatParam( pMatAA, "$c1_x", clamp( r_postfx_bloom_radius.GetFloat(), 1.2f, 5.0f ) );
+			SetMatFloatParam( pMatAA, "$c1_y", 0.0625f );
+			SetMatFloatParam( pMatAA, "$c1_z", 0.85f );
+			SetMatFloatParam( pMatAA, "$c1_w", 0.0f );
 
-	SetMatFloatParam( pMat, "$c2_x", vSunColor.x );
-	SetMatFloatParam( pMat, "$c2_y", vSunColor.y );
-	SetMatFloatParam( pMat, "$c2_z", vSunColor.z );
-	SetMatFloatParam( pMat, "$c2_w", clamp( r_postfx_exposure.GetFloat(), 0.5f, 2.0f ) );
+			int nTexW = pFB0->GetActualWidth();
+			int nTexH = pFB0->GetActualHeight();
 
-	SetMatFloatParam( pMat, "$c3_x", flAspect );
-	SetMatFloatParam( pMat, "$c3_y", flDepthRange );
-	SetMatFloatParam( pMat, "$c3_z", clamp( r_postfx_saturation.GetFloat(), 0.5f, 1.5f ) );
-	SetMatFloatParam( pMat, "$c3_w", (float)r_postfx_debug.GetInt() );
-
-	int nTexW = pColorTex->GetActualWidth();
-	int nTexH = pColorTex->GetActualHeight();
-
-	pRenderContext->DrawScreenSpaceRectangle(
-		pMat,
-		x, y, w, h,
-		0.0f, 0.0f, (float)( nTexW - 1 ), (float)( nTexH - 1 ),
-		nTexW, nTexH,
-		GetClientWorldEntity() ? GetClientWorldEntity()->GetClientRenderable() : NULL );
+			pRenderContext->DrawScreenSpaceRectangle(
+				pMatAA,
+				x, y, w, h,
+				0.0f, 0.0f, (float)( nTexW - 1 ), (float)( nTexH - 1 ),
+				nTexW, nTexH,
+				pWorldRenderable );
+		}
+	}
 }
 
 void DoEnginePostProcessing( int x, int y, int w, int h, bool bFlashlightIsOn, bool bPostVGui )

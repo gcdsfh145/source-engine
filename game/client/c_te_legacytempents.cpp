@@ -1724,8 +1724,76 @@ C_LocalTempEntity * CTempEnts::SpawnTempModel( const model_t *pModel, const Vect
 //			attachmentIndex - 
 //			firstPerson - 
 //-----------------------------------------------------------------------------
+ConVar r_dlight_enhance( "r_dlight_enhance", "1", FCVAR_ARCHIVE, "Enhance dynamic point lights on muzzle flashes, explosions, Combine balls, fires, and soften flashlight shadows." );
+
+static void EmitEnhancedMuzzleDLight( int type, ClientEntityHandle_t hEntity, int attachmentIndex, bool firstPerson )
+{
+	if ( !r_dlight_enhance.GetBool() )
+		return;
+
+	Vector vecPos( 0, 0, 0 );
+	QAngle angDummy( 0, 0, 0 );
+	int nLightKey = LIGHT_INDEX_MUZZLEFLASH;
+
+	C_BaseEntity *pEnt = ClientEntityList().GetBaseEntityFromHandle( hEntity );
+	if ( firstPerson )
+	{
+		C_BasePlayer *pPlayer = C_BasePlayer::GetLocalPlayer();
+		if ( pPlayer )
+		{
+			Vector vecFwd;
+			pPlayer->EyeVectors( &vecFwd );
+			vecPos = pPlayer->EyePosition() + vecFwd * 24.0f;
+			nLightKey = LIGHT_INDEX_MUZZLEFLASH + pPlayer->entindex();
+		}
+		else
+		{
+			return;
+		}
+	}
+	else if ( pEnt )
+	{
+		if ( !pEnt->GetAttachment( attachmentIndex, vecPos, angDummy ) )
+			vecPos = pEnt->WorldSpaceCenter();
+		nLightKey = LIGHT_INDEX_MUZZLEFLASH + pEnt->entindex();
+	}
+	else
+	{
+		return;
+	}
+
+	dlight_t *dl = effects->CL_AllocDlight( nLightKey );
+	if ( !dl )
+		return;
+
+	dl->origin = vecPos;
+	dl->die = gpGlobals->curtime + 0.065f;
+	dl->decay = 1600.0f;
+	dl->color.exponent = 2;
+
+	switch ( type )
+	{
+	case MUZZLEFLASH_COMBINE:
+		dl->color.r = 95;  dl->color.g = 195; dl->color.b = 255;
+		dl->radius = firstPerson ? 235.0f : 195.0f;
+		break;
+	case MUZZLEFLASH_357:
+	case MUZZLEFLASH_SHOTGUN:
+	case MUZZLEFLASH_RPG:
+		dl->color.r = 255; dl->color.g = 185; dl->color.b = 90;
+		dl->radius = firstPerson ? 290.0f : 230.0f;
+		break;
+	default:
+		dl->color.r = 255; dl->color.g = 208; dl->color.b = 122;
+		dl->radius = firstPerson ? 220.0f : 175.0f;
+		break;
+	}
+}
+
 void CTempEnts::MuzzleFlash( int type, ClientEntityHandle_t hEntity, int attachmentIndex, bool firstPerson )
 {
+	EmitEnhancedMuzzleDLight( type, hEntity, attachmentIndex, firstPerson );
+
 	switch( type )
 	{
 	case MUZZLEFLASH_COMBINE:

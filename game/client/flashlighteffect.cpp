@@ -336,6 +336,12 @@ void CFlashlightEffect::UpdateLightNew(const Vector &vecPos, const Vector &vecFo
 	state.m_flShadowAtten = r_flashlightshadowatten.GetFloat();
 	state.m_flShadowSlopeScaleDepthBias = mat_slopescaledepthbias_shadowmap.GetFloat();
 	state.m_flShadowDepthBias = mat_depthbias_shadowmap.GetFloat();
+	extern ConVar r_dlight_enhance;
+	if ( r_dlight_enhance.GetBool() )
+	{
+		state.m_flShadowFilterSize = 2.0f;
+		state.m_nShadowQuality = 1;
+	}
 
 	if( m_FlashlightHandle == CLIENTSHADOW_INVALID_HANDLE )
 	{

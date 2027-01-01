@@ -1053,24 +1053,34 @@ public:
 		SetDeleteSelfOnClose( false );
 
 		m_pSunShadows   = new CheckButton( this, "EnhSunShadows", "" );
+		m_pDLightEnh    = new CheckButton( this, "EnhDLight", "" );
 		m_pAutoPBR      = new CheckButton( this, "EnhAutoPBR", "" );
 		m_pAutoNormals  = new CheckButton( this, "EnhAutoNormals", "" );
 		m_pAutoParallax = new CheckButton( this, "EnhAutoParallax", "" );
+
 		m_pPostFXMaster = new CheckButton( this, "EnhPostFXMaster", "" );
 		m_pPostFXSSAO   = new CheckButton( this, "EnhPostFXSSAO", "" );
-		m_pPostFXACES   = new CheckButton( this, "EnhPostFXACES", "" );
+		m_pPostFXAtmo   = new CheckButton( this, "EnhPostFXAtmo", "" );
 		m_pPostFXGodRay = new CheckButton( this, "EnhPostFXGodRays", "" );
+		m_pPostFXBloom  = new CheckButton( this, "EnhPostFXBloom", "" );
+		m_pPostFXACES   = new CheckButton( this, "EnhPostFXACES", "" );
+		m_pPostFXFXAA   = new CheckButton( this, "EnhPostFXFXAA", "" );
 		m_pPostFXCAS    = new CheckButton( this, "EnhPostFXCAS", "" );
 
-		m_pSunShadows->SetText(   bZH ? L"实时太阳动态阴影" : L"Real-Time Dynamic Sun Shadows" );
+		m_pSunShadows->SetText(   bZH ? L"实时太阳动态阴影" : L"Dynamic Sun Shadows" );
+		m_pDLightEnh->SetText(    bZH ? L"动态光与柔影增强" : L"Dynamic Lights & Soft Shadows" );
 		m_pAutoPBR->SetText(      bZH ? L"自动 PBR 材质增强" : L"Auto PBR Materials" );
-		m_pAutoNormals->SetText(  bZH ? L"自动生成法线贴图" : L"Auto-Generate Normal Maps" );
-		m_pAutoParallax->SetText( bZH ? L"PBR 视差遮蔽贴图 (POM)" : L"PBR Parallax Occlusion (POM)" );
+		m_pAutoNormals->SetText(  bZH ? L"自动生成法线贴图" : L"Auto Normal Maps" );
+		m_pAutoParallax->SetText( bZH ? L"PBR 视差遮蔽 (POM)" : L"PBR Parallax (POM)" );
+
 		m_pPostFXMaster->SetText( bZH ? L"高级后处理总开关" : L"Modern PostFX (Master)" );
 		m_pPostFXSSAO->SetText(   bZH ? L"SSAO 环境光遮蔽" : L"SSAO Ambient Occlusion" );
-		m_pPostFXACES->SetText(   bZH ? L"ACES 电影级色调映射" : L"ACES Filmic Tonemapping" );
-		m_pPostFXGodRay->SetText( bZH ? L"太阳体积光 / 丁达尔光束" : L"Sun Shafts / God Rays" );
-		m_pPostFXCAS->SetText(    bZH ? L"CAS 对比度自适应锐化" : L"CAS Adaptive Sharpening" );
+		m_pPostFXAtmo->SetText(   bZH ? L"大气散射 / 空气透视" : L"Atmospheric Scattering" );
+		m_pPostFXGodRay->SetText( bZH ? L"太阳体积光 / 丁达尔" : L"Sun Shafts / God Rays" );
+		m_pPostFXBloom->SetText(  bZH ? L"现代阈值泛光 (Bloom)" : L"Modern Threshold Bloom" );
+		m_pPostFXACES->SetText(   bZH ? L"ACES 电影色调映射" : L"ACES Filmic Tonemap" );
+		m_pPostFXFXAA->SetText(   bZH ? L"FXAA 3.11 抗锯齿" : L"FXAA 3.11 Anti-Aliasing" );
+		m_pPostFXCAS->SetText(    bZH ? L"CAS 自适应锐化" : L"CAS Adaptive Sharpen" );
 
 		m_pAutoPBR->AddActionSignalTarget( this );
 		m_pPostFXMaster->AddActionSignalTarget( this );
@@ -1085,8 +1095,8 @@ public:
 		m_pCancelBtn = new Button( this, "EnhCancel", "#GameUI_Cancel" );
 		m_pCancelBtn->SetCommand( "Close" );
 
-		int w = ScalePx( 380 );
-		int h = ScalePx( 336 );
+		int w = ScalePx( 470 );
+		int h = ScalePx( 305 );
 		SetSize( w, h );
 		LayoutControls();
 		MoveToCenterOfScreen();
@@ -1152,36 +1162,50 @@ private:
 	{
 		int w = GetWide();
 		int h = GetTall();
-		int marginX = ScalePx( 22 );
-		int indentX = ScalePx( 42 );
-		int y = ScalePx( 38 );
-		int rowH = ScalePx( 24 );
-		int gap = ScalePx( 3 );
-		int secGap = ScalePx( 8 );
+		int marginX = ScalePx( 18 );
+		int colGap  = ScalePx( 12 );
+		int colW    = ( w - marginX * 2 - colGap ) / 2;
+		int col1X   = marginX;
+		int col2X   = marginX + colW + colGap;
+		int indent  = ScalePx( 16 );
+		int rowH    = ScalePx( 23 );
+		int gap     = ScalePx( 3 );
+		int secGap  = ScalePx( 10 );
 
-		m_pSunShadows->SetBounds( marginX, y, w - marginX * 2, rowH );
-		y += rowH + secGap;
+		// Left column: Lighting & PBR Materials
+		int y1 = ScalePx( 38 );
+		m_pSunShadows->SetBounds( col1X, y1, colW, rowH );
+		y1 += rowH + gap;
+		m_pDLightEnh->SetBounds( col1X, y1, colW, rowH );
+		y1 += rowH + secGap;
 
-		m_pAutoPBR->SetBounds( marginX, y, w - marginX * 2, rowH );
-		y += rowH + gap;
-		m_pAutoNormals->SetBounds( indentX, y, w - indentX - marginX, rowH );
-		y += rowH + gap;
-		m_pAutoParallax->SetBounds( indentX, y, w - indentX - marginX, rowH );
-		y += rowH + secGap;
+		m_pAutoPBR->SetBounds( col1X, y1, colW, rowH );
+		y1 += rowH + gap;
+		m_pAutoNormals->SetBounds( col1X + indent, y1, colW - indent, rowH );
+		y1 += rowH + gap;
+		m_pAutoParallax->SetBounds( col1X + indent, y1, colW - indent, rowH );
 
-		m_pPostFXMaster->SetBounds( marginX, y, w - marginX * 2, rowH );
-		y += rowH + gap;
-		m_pPostFXSSAO->SetBounds( indentX, y, w - indentX - marginX, rowH );
-		y += rowH + gap;
-		m_pPostFXACES->SetBounds( indentX, y, w - indentX - marginX, rowH );
-		y += rowH + gap;
-		m_pPostFXGodRay->SetBounds( indentX, y, w - indentX - marginX, rowH );
-		y += rowH + gap;
-		m_pPostFXCAS->SetBounds( indentX, y, w - indentX - marginX, rowH );
+		// Right column: Modern PostFX pipeline
+		int y2 = ScalePx( 38 );
+		m_pPostFXMaster->SetBounds( col2X, y2, colW, rowH );
+		y2 += rowH + gap;
+		m_pPostFXSSAO->SetBounds( col2X + indent, y2, colW - indent, rowH );
+		y2 += rowH + gap;
+		m_pPostFXAtmo->SetBounds( col2X + indent, y2, colW - indent, rowH );
+		y2 += rowH + gap;
+		m_pPostFXGodRay->SetBounds( col2X + indent, y2, colW - indent, rowH );
+		y2 += rowH + gap;
+		m_pPostFXBloom->SetBounds( col2X + indent, y2, colW - indent, rowH );
+		y2 += rowH + gap;
+		m_pPostFXACES->SetBounds( col2X + indent, y2, colW - indent, rowH );
+		y2 += rowH + gap;
+		m_pPostFXFXAA->SetBounds( col2X + indent, y2, colW - indent, rowH );
+		y2 += rowH + gap;
+		m_pPostFXCAS->SetBounds( col2X + indent, y2, colW - indent, rowH );
 
 		int btnW = ScalePx( 84 );
 		int btnH = ScalePx( 24 );
-		int btnY = h - btnH - ScalePx( 16 );
+		int btnY = h - btnH - ScalePx( 14 );
 		int btnGap = ScalePx( 8 );
 
 		m_pDefaultsBtn->SetBounds( marginX, btnY, ScalePx( 92 ), btnH );
@@ -1197,8 +1221,11 @@ private:
 
 		bool bPostFX = m_pPostFXMaster->IsEnabled() && m_pPostFXMaster->IsSelected();
 		m_pPostFXSSAO->SetEnabled( bPostFX );
-		m_pPostFXACES->SetEnabled( bPostFX );
+		m_pPostFXAtmo->SetEnabled( bPostFX );
 		m_pPostFXGodRay->SetEnabled( bPostFX );
+		m_pPostFXBloom->SetEnabled( bPostFX );
+		m_pPostFXACES->SetEnabled( bPostFX );
+		m_pPostFXFXAA->SetEnabled( bPostFX );
 		m_pPostFXCAS->SetEnabled( bPostFX );
 	}
 
@@ -1208,6 +1235,10 @@ private:
 		ConVarRef r_sunshadow_enable( "r_sunshadow_enable" );
 		m_pSunShadows->SetEnabled( bSupportsDepth && r_sunshadow_enable.IsValid() );
 		m_pSunShadows->SetSelected( bSupportsDepth && r_sunshadow_enable.IsValid() && r_sunshadow_enable.GetBool() );
+
+		ConVarRef r_dlight_enhance( "r_dlight_enhance" );
+		m_pDLightEnh->SetEnabled( r_dlight_enhance.IsValid() );
+		m_pDLightEnh->SetSelected( r_dlight_enhance.IsValid() && r_dlight_enhance.GetBool() );
 
 		ConVarRef mat_autopbr_enable( "mat_autopbr_enable" );
 		ConVarRef mat_autopbr_gen_normals( "mat_autopbr_gen_normals" );
@@ -1219,14 +1250,20 @@ private:
 
 		ConVarRef r_postfx_modern( "r_postfx_modern" );
 		ConVarRef r_postfx_ssao( "r_postfx_ssao" );
-		ConVarRef r_postfx_aces( "r_postfx_aces" );
+		ConVarRef r_postfx_atmo( "r_postfx_atmo" );
 		ConVarRef r_postfx_godrays( "r_postfx_godrays" );
+		ConVarRef r_postfx_bloom( "r_postfx_bloom" );
+		ConVarRef r_postfx_aces( "r_postfx_aces" );
+		ConVarRef r_postfx_fxaa( "r_postfx_fxaa" );
 		ConVarRef r_postfx_cas( "r_postfx_cas" );
 		m_pPostFXMaster->SetEnabled( r_postfx_modern.IsValid() );
 		m_pPostFXMaster->SetSelected( r_postfx_modern.IsValid() && r_postfx_modern.GetBool() );
 		m_pPostFXSSAO->SetSelected( r_postfx_ssao.IsValid() && r_postfx_ssao.GetFloat() > 0.001f );
-		m_pPostFXACES->SetSelected( r_postfx_aces.IsValid() && r_postfx_aces.GetFloat() > 0.001f );
+		m_pPostFXAtmo->SetSelected( r_postfx_atmo.IsValid() && r_postfx_atmo.GetFloat() > 0.001f );
 		m_pPostFXGodRay->SetSelected( r_postfx_godrays.IsValid() && r_postfx_godrays.GetFloat() > 0.001f );
+		m_pPostFXBloom->SetSelected( r_postfx_bloom.IsValid() && r_postfx_bloom.GetFloat() > 0.001f );
+		m_pPostFXACES->SetSelected( r_postfx_aces.IsValid() && r_postfx_aces.GetFloat() > 0.001f );
+		m_pPostFXFXAA->SetSelected( r_postfx_fxaa.IsValid() && r_postfx_fxaa.GetFloat() > 0.001f );
 		m_pPostFXCAS->SetSelected( r_postfx_cas.IsValid() && r_postfx_cas.GetFloat() > 0.001f );
 
 		UpdateSubControlEnableStates();
@@ -1236,6 +1273,8 @@ private:
 	{
 		if ( m_pSunShadows->IsEnabled() )
 			m_pSunShadows->SetSelected( true );
+		if ( m_pDLightEnh->IsEnabled() )
+			m_pDLightEnh->SetSelected( true );
 		if ( m_pAutoPBR->IsEnabled() )
 			m_pAutoPBR->SetSelected( true );
 		m_pAutoNormals->SetSelected( true );
@@ -1243,8 +1282,11 @@ private:
 		if ( m_pPostFXMaster->IsEnabled() )
 			m_pPostFXMaster->SetSelected( true );
 		m_pPostFXSSAO->SetSelected( true );
-		m_pPostFXACES->SetSelected( true );
+		m_pPostFXAtmo->SetSelected( true );
 		m_pPostFXGodRay->SetSelected( true );
+		m_pPostFXBloom->SetSelected( true );
+		m_pPostFXACES->SetSelected( true );
+		m_pPostFXFXAA->SetSelected( true );
 		m_pPostFXCAS->SetSelected( true );
 		UpdateSubControlEnableStates();
 	}
@@ -1289,6 +1331,11 @@ private:
 			}
 		}
 
+		if ( m_pDLightEnh->IsEnabled() )
+		{
+			ApplyBoolConVar( "r_dlight_enhance", m_pDLightEnh->IsSelected() );
+		}
+
 		if ( m_pAutoPBR->IsEnabled() )
 		{
 			ApplyBoolConVar( "mat_autopbr_enable", m_pAutoPBR->IsSelected() );
@@ -1300,8 +1347,11 @@ private:
 		{
 			ApplyBoolConVar( "r_postfx_modern", m_pPostFXMaster->IsSelected() );
 			ApplyFloatToggleConVar( "r_postfx_ssao", m_pPostFXSSAO->IsSelected(), 0.70f );
-			ApplyFloatToggleConVar( "r_postfx_aces", m_pPostFXACES->IsSelected(), 0.75f );
+			ApplyFloatToggleConVar( "r_postfx_atmo", m_pPostFXAtmo->IsSelected(), 0.60f );
 			ApplyFloatToggleConVar( "r_postfx_godrays", m_pPostFXGodRay->IsSelected(), 0.55f );
+			ApplyFloatToggleConVar( "r_postfx_bloom", m_pPostFXBloom->IsSelected(), 0.55f );
+			ApplyFloatToggleConVar( "r_postfx_aces", m_pPostFXACES->IsSelected(), 0.75f );
+			ApplyFloatToggleConVar( "r_postfx_fxaa", m_pPostFXFXAA->IsSelected(), 1.00f );
 			ApplyFloatToggleConVar( "r_postfx_cas", m_pPostFXCAS->IsSelected(), 0.40f );
 		}
 
@@ -1309,13 +1359,17 @@ private:
 	}
 
 	vgui::CheckButton *m_pSunShadows;
+	vgui::CheckButton *m_pDLightEnh;
 	vgui::CheckButton *m_pAutoPBR;
 	vgui::CheckButton *m_pAutoNormals;
 	vgui::CheckButton *m_pAutoParallax;
 	vgui::CheckButton *m_pPostFXMaster;
 	vgui::CheckButton *m_pPostFXSSAO;
-	vgui::CheckButton *m_pPostFXACES;
+	vgui::CheckButton *m_pPostFXAtmo;
 	vgui::CheckButton *m_pPostFXGodRay;
+	vgui::CheckButton *m_pPostFXBloom;
+	vgui::CheckButton *m_pPostFXACES;
+	vgui::CheckButton *m_pPostFXFXAA;
 	vgui::CheckButton *m_pPostFXCAS;
 	vgui::Button *m_pDefaultsBtn;
 	vgui::Button *m_pOKBtn;

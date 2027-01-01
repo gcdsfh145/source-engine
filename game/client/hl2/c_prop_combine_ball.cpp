@@ -6,6 +6,8 @@
 
 #include "cbase.h"
 #include "c_prop_combine_ball.h"
+#include "dlight.h"
+#include "iefx.h"
 #include "materialsystem/imaterial.h"
 #include "model_types.h"
 #include "c_physicsprop.h"
@@ -243,6 +245,24 @@ int C_PropCombineBall::DrawModel( int flags )
 
 	// Draw the flickering overlay
 	DrawFlicker();
+
+	// Enhanced dynamic cyan plasma light for Combine Energy Balls
+	extern ConVar r_dlight_enhance;
+	if ( r_dlight_enhance.GetBool() )
+	{
+		dlight_t *dl = effects->CL_AllocDlight( entindex() );
+		if ( dl )
+		{
+			dl->origin = GetAbsOrigin();
+			dl->color.r = 100;
+			dl->color.g = 212;
+			dl->color.b = 255;
+			dl->color.exponent = 2;
+			dl->radius = random->RandomFloat( 225.0f, 270.0f );
+			dl->die = gpGlobals->curtime + 0.05f;
+			dl->decay = 400.0f;
+		}
+	}
 	
 	// Draw the motion blur from movement
 	if ( m_bHeld || m_bLaunched )

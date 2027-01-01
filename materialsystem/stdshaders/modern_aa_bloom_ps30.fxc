@@ -1,0 +1,125 @@
+//=============================================================================
+// Modern PostFX Pass 2 Pixel Shader: FXAA 3.11 + CAS + Modern Threshold Bloom
+// Compiled natively with vkd3d-compiler (-b d3dbc -p ps_3_0) and packed as VCS v6
+// Optimized for SM3.0 (< 512 instructions) and mobile GPU bandwidth.
+//=============================================================================
+
+sampler2D ColorTex : register(s0);
+
+float4 g_Params0   : register(c0); // x=fxaaStrength, y=bloomStrength, z=bloomThreshold, w=casStrength
+float4 g_Params1   : register(c1); // x=bloomRadius, y=fxaaEdgeThreshold, z=fxaaSubpix, w=unused
+float4 g_TexelSize : register(c4); // xy=1/width, 1/height (auto-set by screenspace_general)
+
+struct PS_INPUT
+{
+    float2 uv : TEXCOORD0;
+};
+
+float FxaaLuma(float3 rgb)
+{
+    return dot(rgb, float3(0.299, 0.587, 0.114));
+}
+
+float3 FastBrightPass(float3 rgb, float thresh)
+{
+    float l = max(rgb.r, max(rgb.g, rgb.b));
+    float w = saturate((l - thresh) / max(1.0 - thresh, 0.05));
+    return rgb * (w * w);
+}
+
+float4 main(PS_INPUT i) : COLOR0
+{
+    float2 uv = i.uv;
+    float2 texel = g_TexelSize.xy;
+
+    float3 rgbM = tex2D(ColorTex, uv).rgb;
+    float3 rgbN = tex2D(ColorTex, uv + float2( 0.0, -texel.y)).rgb;
+    float3 rgbS = tex2D(ColorTex, uv + float2( 0.0,  texel.y)).rgb;
+    float3 rgbW = tex2D(ColorTex, uv + float2(-texel.x,  0.0)).rgb;
+    float3 rgbE = tex2D(ColorTex, uv + float2( texel.x,  0.0)).rgb;
+
+    float3 col = rgbM;
+
+    // -------------------------------------------------------------------------
+    // 1. FXAA 3.11 Edge Anti-Aliasing (NVIDIA Console/Mobile Quality variant)
+    // -------------------------------------------------------------------------
+    if (g_Params0.x > 0.001)
+    {
+        float lumaM  = FxaaLuma(rgbM);
+        float lumaNW = FxaaLuma(tex2D(ColorTex, uv + float2(-texel.x, -texel.y)).rgb);
+        float lumaNE = FxaaLuma(tex2D(ColorTex, uv + float2( texel.x, -texel.y)).rgb);
+        float lumaSW = FxaaLuma(tex2D(ColorTex, uv + float2(-texel.x,  texel.y)).rgb);
+        float lumaSE = FxaaLuma(tex2D(ColorTex, uv + float2( texel.x,  texel.y)).rgb);
+
+        float lumaMin = min(lumaM, min(min(lumaNW, lumaNE), min(lumaSW, lumaSE)));
+        float lumaMax = max(lumaM, max(max(lumaNW, lumaNE), max(lumaSW, lumaSE)));
+        float lumaRange = lumaMax - lumaMin;
+
+        float edgeThresh = max(0.0312, lumaMax * max(g_Params1.y, 0.05));
+        if (lumaRange >= edgeThresh)
+        {
+            float2 dir;
+            dir.x = -((lumaNW + lumaNE) - (lumaSW + lumaSE));
+            dir.y =  ((lumaNW + lumaSW) - (lumaNE + lumaSE));
+
+            float dirReduce = max((lumaNW + lumaNE + lumaSW + lumaSE) * 0.03125, 0.0078125);
+            float rcpDirMin = 1.0 / (min(abs(dir.x), abs(dir.y)) + dirReduce);
+            dir = clamp(dir * rcpDirMin, float2(-6.0, -6.0), float2(6.0, 6.0)) * texel;
+
+            float3 rgbA = 0.5 * (
+                tex2D(ColorTex, uv + dir * (1.0 / 3.0 - 0.5)).rgb +
+                tex2D(ColorTex, uv + dir * (2.0 / 3.0 - 0.5)).rgb);
+            float3 rgbB = rgbA * 0.5 + 0.25 * (
+                tex2D(ColorTex, uv + dir * -0.5).rgb +
+                tex2D(ColorTex, uv + dir *  0.5).rgb);
+
+            float lumaB = FxaaLuma(rgbB);
+            float3 fxaaCol = (lumaB < lumaMin || lumaB > lumaMax) ? rgbA : rgbB;
+            col = lerp(rgbM, fxaaCol, saturate(g_Params0.x * g_Params1.z));
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 2. Contrast-Adaptive Sharpening (CAS) - restores texture micro-detail
+    // -------------------------------------------------------------------------
+    if (g_Params0.w > 0.001)
+    {
+        float3 mn = min(col, min(min(rgbN, rgbS), min(rgbW, rgbE)));
+        float3 mx = max(col, max(max(rgbN, rgbS), max(rgbW, rgbE)));
+        float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 0.001)));
+
+        float peak = -1.0 / lerp(8.0, 5.0, saturate(g_Params0.w));
+        float3 w = amp * peak;
+        float3 sharp = ((rgbN + rgbS + rgbW + rgbE) * w + col) / max(1.0 + 4.0 * w, 0.001);
+        col = lerp(col, saturate(sharp), saturate(g_Params0.w));
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Modern Soft-Knee Threshold HDR Bloom (9-tap dual-ring smooth halo)
+    // -------------------------------------------------------------------------
+    if (g_Params0.y > 0.001)
+    {
+        float thresh = clamp(g_Params0.z, 0.35, 0.94);
+        float r1 = max(g_Params1.x, 1.2);
+        float r2 = r1 * 2.5;
+
+        float3 bloom = FastBrightPass(rgbM, thresh) * 0.16;
+
+        // Inner diagonal ring
+        bloom += FastBrightPass(tex2D(ColorTex, uv + float2( 1.0,  1.0) * texel * r1).rgb, thresh) * 0.13;
+        bloom += FastBrightPass(tex2D(ColorTex, uv + float2(-1.0,  1.0) * texel * r1).rgb, thresh) * 0.13;
+        bloom += FastBrightPass(tex2D(ColorTex, uv + float2( 1.0, -1.0) * texel * r1).rgb, thresh) * 0.13;
+        bloom += FastBrightPass(tex2D(ColorTex, uv + float2(-1.0, -1.0) * texel * r1).rgb, thresh) * 0.13;
+
+        // Outer wide cross ring
+        bloom += FastBrightPass(tex2D(ColorTex, uv + float2( 1.0,  0.0) * texel * r2).rgb, thresh) * 0.08;
+        bloom += FastBrightPass(tex2D(ColorTex, uv + float2(-1.0,  0.0) * texel * r2).rgb, thresh) * 0.08;
+        bloom += FastBrightPass(tex2D(ColorTex, uv + float2( 0.0,  1.0) * texel * r2).rgb, thresh) * 0.08;
+        bloom += FastBrightPass(tex2D(ColorTex, uv + float2( 0.0, -1.0) * texel * r2).rgb, thresh) * 0.08;
+
+        float3 bloomAdd = bloom * (g_Params0.y * 1.25);
+        col = col + bloomAdd * (1.0 - col * 0.55);
+    }
+
+    return float4(saturate(col), 1.0);
+}

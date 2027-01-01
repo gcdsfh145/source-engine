@@ -1,20 +1,20 @@
 //=============================================================================
-// Modern PostFX Pixel Shader (SM 3.0, < 512 instructions for mobile speed)
+// Modern PostFX Pass 1 Pixel Shader (SM 3.0, < 512 instructions)
 // Compiled natively with vkd3d-compiler (-b d3dbc -p ps_3_0) and packed as VCS v6
 // Features:
 //   - Symmetric-Pair Horizon SSAO (depth-only, zero slope banding, viewmodel-safe)
+//   - Physical Atmospheric Scattering & Aerial Perspective (Rayleigh + Mie)
 //   - Screen-Space Sun Shafts / God Rays (linked to map light_environment)
-//   - Contrast-Adaptive Sharpening (CAS)
 //   - ACES Filmic Tonemapping + Natural Saturation + Subtle Vignette
 //=============================================================================
 
 sampler2D ColorTex : register(s0);
 sampler2D DepthTex : register(s1);
 
-float4 g_Params0   : register(c0); // x=ssaoStrength, y=ssaoRadius, z=acesStrength, w=casStrength
+float4 g_Params0   : register(c0); // x=ssaoStrength, y=ssaoRadius, z=acesStrength, w=atmoStrength
 float4 g_Params1   : register(c1); // x=sunU, y=sunV, z=godrayStrength, w=vignetteStrength
 float4 g_Params2   : register(c2); // xyz=sunColor, w=exposureBoost
-float4 g_Params3   : register(c3); // x=aspectRatio, y=depthRange, z=saturation, w=debugMode
+float4 g_Params3   : register(c3); // x=aspectRatio, y=sunForwardDot, z=saturation, w=debugMode
 float4 g_TexelSize : register(c4); // xy=1/width, 1/height (auto-set by screenspace_general)
 
 struct PS_INPUT
@@ -25,7 +25,7 @@ struct PS_INPUT
 float3 SRGBToLinear(float3 c)
 {
     float3 x = saturate(c);
-    return x * (x * 0.8 + 0.2 * x * x);
+    return x * x;
 }
 
 float3 LinearToSRGB(float3 c)
@@ -59,32 +59,11 @@ float4 main(PS_INPUT i) : COLOR0
         return float4(d0, d0, d0, 1.0);
     }
 
-    // -------------------------------------------------------------------------
-    // 1. Contrast-Adaptive Sharpening (CAS)
-    // -------------------------------------------------------------------------
-    float3 colSRGB = srgbCenter;
-    if (g_Params0.w > 0.001)
-    {
-        float3 cN = tex2D(ColorTex, uv + float2(0.0, -texel.y)).rgb;
-        float3 cS = tex2D(ColorTex, uv + float2(0.0,  texel.y)).rgb;
-        float3 cW = tex2D(ColorTex, uv + float2(-texel.x, 0.0)).rgb;
-        float3 cE = tex2D(ColorTex, uv + float2( texel.x, 0.0)).rgb;
-
-        float3 mn = min(srgbCenter, min(min(cN, cS), min(cW, cE)));
-        float3 mx = max(srgbCenter, max(max(cN, cS), max(cW, cE)));
-        float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 0.001)));
-
-        float peak = -1.0 / lerp(8.0, 5.0, saturate(g_Params0.w));
-        float3 w = amp * peak;
-        float3 sharp = ((cN + cS + cW + cE) * w + srgbCenter) / max(1.0 + 4.0 * w, 0.001);
-        colSRGB = lerp(srgbCenter, saturate(sharp), saturate(g_Params0.w));
-    }
-
     // Interleaved gradient noise for jittering SSAO & Sun Shafts
     float noise = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
 
     // -------------------------------------------------------------------------
-    // 2. Symmetric-Pair Horizon SSAO (4 opposing pairs = 8 taps)
+    // 1. Symmetric-Pair Horizon SSAO (4 opposing pairs = 8 taps)
     // -------------------------------------------------------------------------
     float ao = 1.0;
     if (g_Params0.x > 0.001 && d0 > 0.022 && d0 < 0.96)
@@ -129,19 +108,50 @@ float4 main(PS_INPUT i) : COLOR0
     }
 
     // Debug mode 2: pure SSAO mask
-    if (g_Params3.w > 1.5)
+    if (g_Params3.w > 1.5 && g_Params3.w < 2.5)
     {
         return float4(ao, ao, ao, 1.0);
     }
 
-    float3 linColor = SRGBToLinear(colSRGB);
+    float3 linColor = SRGBToLinear(srgbCenter);
+    float3 sunTintLin = SRGBToLinear(max(g_Params2.xyz, 0.05));
 
     // Apply SSAO while preserving bright lights/highlights
     float aoProtected = lerp(ao, 1.0, saturate(ComputeLuma(linColor) * 0.45));
     linColor *= aoProtected;
 
     // -------------------------------------------------------------------------
-    // 3. Screen-Space Sun Shafts / God Rays (8-tap radial raymarch)
+    // 2. Physical Atmospheric Scattering & Aerial Perspective (Rayleigh + Mie)
+    //    Monotonic depth curve (no cutoff at d0=1.0 so r_destalpharange never forms a ring)
+    // -------------------------------------------------------------------------
+    if (g_Params0.w > 0.001 && d0 > 0.12)
+    {
+        float distNorm = saturate((d0 - 0.12) * 1.136);
+        // Gentle monotonic depth ramp, stronger toward horizon/lower half, softer upward
+        float horizonWeight = lerp(0.55, 1.05, saturate(uv.y * 1.15));
+        float fogBase = distNorm * distNorm * horizonWeight;
+
+        // Avoid washing out bright sky/sun pixels without creating a hard depth ring
+        float sceneLuma = ComputeLuma(srgbCenter);
+        float skyPreserve = saturate(1.18 - sceneLuma * 0.85);
+        float fogFactor = saturate(fogBase * skyPreserve * g_Params0.w * 0.24);
+
+        float2 sunDelta = (g_Params1.xy - uv) * float2(max(g_Params3.x, 0.5), 1.0);
+        float sunProx = saturate(1.0 - dot(sunDelta, sunDelta) * 0.65);
+        float miePhase = saturate(g_Params3.y * 0.5 + 0.5);
+        miePhase = miePhase * miePhase * (0.35 + 0.65 * sunProx);
+
+        // Linear-space atmospheric colors (kept physically restrained before sqrt/LinearToSRGB)
+        float sunLum = clamp(ComputeLuma(sunTintLin), 0.15, 1.0);
+        float3 rayleighCol = float3(0.08, 0.13, 0.22) * (0.55 + 0.45 * sunLum);
+        float3 mieCol = sunTintLin * float3(0.32, 0.25, 0.17);
+        float3 scatterCol = lerp(rayleighCol, mieCol, saturate(miePhase * 0.80));
+
+        linColor = lerp(linColor, scatterCol, fogFactor) + mieCol * (fogFactor * miePhase * 0.18);
+    }
+
+    // -------------------------------------------------------------------------
+    // 3. Screen-Space Sun Shafts / God Rays (6-tap radial raymarch)
     // -------------------------------------------------------------------------
     if (g_Params1.z > 0.001)
     {
@@ -170,8 +180,7 @@ float4 main(PS_INPUT i) : COLOR0
                 decay *= 0.80;
             }
 
-            float3 sunTint = SRGBToLinear(max(g_Params2.xyz, 0.05));
-            linColor += sunTint * (shaftAccum * 0.16) * radialMask * g_Params1.z;
+            linColor += sunTintLin * (shaftAccum * 0.16) * radialMask * g_Params1.z;
         }
     }
 

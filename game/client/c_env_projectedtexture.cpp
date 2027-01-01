@@ -259,9 +259,9 @@ static ConVar r_sunshadow_enable( "r_sunshadow_enable", "1", FCVAR_ARCHIVE, "Ena
 static ConVar r_sunshadow_intensity( "r_sunshadow_intensity", "1.2", FCVAR_ARCHIVE, "Intensity scale for dynamic sun lighting (0.0 - 4.0)." );
 static ConVar r_sunshadow_dist( "r_sunshadow_dist", "1800", FCVAR_ARCHIVE, "Virtual sun shadow camera pullback distance." );
 static ConVar r_sunshadow_fov( "r_sunshadow_fov", "40", FCVAR_ARCHIVE, "Dynamic sun shadow frustum FOV in degrees." );
-static ConVar r_sunshadow_bias( "r_sunshadow_bias", "0.00025", FCVAR_ARCHIVE, "Dynamic sun shadow depth bias." );
+static ConVar r_sunshadow_bias( "r_sunshadow_bias", "0.00028", FCVAR_ARCHIVE, "Dynamic sun shadow depth bias." );
 static ConVar r_sunshadow_slopebias( "r_sunshadow_slopebias", "3.5", FCVAR_ARCHIVE, "Dynamic sun shadow slope-scaled depth bias." );
-static ConVar r_sunshadow_filter( "r_sunshadow_filter", "2.0", FCVAR_ARCHIVE, "Dynamic sun shadow PCF filter size." );
+static ConVar r_sunshadow_filter( "r_sunshadow_filter", "2.5", FCVAR_ARCHIVE, "Dynamic sun shadow PCF filter size." );
 static ConVar r_sunshadow_indoor_fade( "r_sunshadow_indoor_fade", "1", FCVAR_ARCHIVE, "Smoothly fade out dynamic sun shadows when deep indoors without sky visibility." );
 static ConVar r_sunshadow_debug( "r_sunshadow_debug", "0", FCVAR_NONE, "Draw dynamic sun shadow frustum and print parsed light_environment info." );
 

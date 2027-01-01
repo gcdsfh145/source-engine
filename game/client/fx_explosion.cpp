@@ -703,13 +703,27 @@ void C_BaseExplosionEffect::CreateDynamicLight( void )
 	dlight_t *dl = effects->CL_AllocDlight( 0 );
 	
 	VectorCopy (m_vecOrigin, dl->origin);
-	
-	dl->decay	= 200;
-	dl->radius	= 255;
-	dl->color.r = 255;
-	dl->color.g = 220;
-	dl->color.b = 128;
-	dl->die		= gpGlobals->curtime + 0.1f;
+
+	extern ConVar r_dlight_enhance;
+	if ( r_dlight_enhance.GetBool() )
+	{
+		dl->decay          = 640.0f;
+		dl->radius         = 440.0f;
+		dl->color.r        = 255;
+		dl->color.g        = 185;
+		dl->color.b        = 88;
+		dl->color.exponent = 2;
+		dl->die            = gpGlobals->curtime + 0.42f;
+	}
+	else
+	{
+		dl->decay	= 200;
+		dl->radius	= 255;
+		dl->color.r = 255;
+		dl->color.g = 220;
+		dl->color.b = 128;
+		dl->die		= gpGlobals->curtime + 0.1f;
+	}
 }
 
 //-----------------------------------------------------------------------------
