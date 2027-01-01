@@ -1038,28 +1038,63 @@ static bool IsSunShadowChineseUI()
 }
 
 //-----------------------------------------------------------------------------
-// Purpose: Dedicated Graphics Enhancements dialog (Sun Shadows, Auto-PBR, Modern PostFX)
+// Purpose: Dedicated Graphics Enhancements dialog (Presets + Toggles + Live Sliders)
 //-----------------------------------------------------------------------------
 class COptionsSubVideoEnhanceDlg : public vgui::Frame
 {
 	DECLARE_CLASS_SIMPLE( COptionsSubVideoEnhanceDlg, vgui::Frame );
+
+	enum
+	{
+		SLIDER_SUN_INTENSITY = 0,
+		SLIDER_SUN_FILTER,
+		SLIDER_SSAO,
+		SLIDER_SSR,
+		SLIDER_ATMO,
+		SLIDER_GODRAYS,
+		SLIDER_BLOOM,
+		SLIDER_EXPOSURE,
+		SLIDER_SATURATION,
+		SLIDER_GYRO_SENS,
+		NUM_ENHANCE_SLIDERS
+	};
+
+	struct SliderSpec_t
+	{
+		const char    *pszConVar;
+		const wchar_t *pwszZH;
+		const wchar_t *pwszEN;
+		float          flMin;
+		float          flMax;
+		float          flDefault;
+	};
+
 public:
 	COptionsSubVideoEnhanceDlg( vgui::Panel *parent ) : BaseClass( parent, "OptionsSubVideoEnhanceDlg" )
 	{
 		bool bZH = IsSunShadowChineseUI();
+		m_nActiveTab = 0;
 
 		SetTitle( bZH ? L"画质增强设置" : L"Graphics Enhancements", true );
 		SetSizeable( false );
 		SetDeleteSelfOnClose( false );
 
-		// One-click quality preset buttons at top
+		// Tab bar: Toggles vs Sliders
+		m_pTabToggles = new Button( this, "EnhTabToggles", "" );
+		m_pTabSliders = new Button( this, "EnhTabSliders", "" );
+		m_pTabToggles->SetText( bZH ? L"[ 功能开关 ]" : L"[ Toggles ]" );
+		m_pTabSliders->SetText( bZH ? L"参数滑块" : L"Sliders" );
+		m_pTabToggles->SetCommand( "TabToggles" );
+		m_pTabSliders->SetCommand( "TabSliders" );
+
+		// One-click quality preset buttons
 		m_pPresetLabel  = new Label( this, "EnhPresetLabel", "" );
 		m_pPresetOff    = new Button( this, "EnhPresetOff", "" );
 		m_pPresetLow    = new Button( this, "EnhPresetLow", "" );
 		m_pPresetMed    = new Button( this, "EnhPresetMed", "" );
 		m_pPresetUltra  = new Button( this, "EnhPresetUltra", "" );
 
-		m_pPresetLabel->SetText( bZH ? L"一键预设:" : L"Presets:" );
+		m_pPresetLabel->SetText( bZH ? L"预设:" : L"Preset:" );
 		m_pPresetOff->SetText(   bZH ? L"关闭" : L"Off" );
 		m_pPresetLow->SetText(   bZH ? L"性能" : L"Low" );
 		m_pPresetMed->SetText(   bZH ? L"均衡" : L"Balanced" );
@@ -1070,6 +1105,7 @@ public:
 		m_pPresetMed->SetCommand( "PresetMed" );
 		m_pPresetUltra->SetCommand( "PresetUltra" );
 
+		// Tab 0: Toggles
 		m_pSunShadows   = new CheckButton( this, "EnhSunShadows", "" );
 		m_pSunCascades  = new CheckButton( this, "EnhSunCascades", "" );
 		m_pDLightEnh    = new CheckButton( this, "EnhDLight", "" );
@@ -1112,6 +1148,29 @@ public:
 		m_pAutoPBR->AddActionSignalTarget( this );
 		m_pPostFXMaster->AddActionSignalTarget( this );
 
+		// Tab 1: Live Parameter Sliders
+		for ( int i = 0; i < NUM_ENHANCE_SLIDERS; ++i )
+		{
+			const SliderSpec_t &spec = GetSliderSpec( i );
+			char szName[48];
+			Q_snprintf( szName, sizeof( szName ), "EnhSliderLbl%d", i );
+			m_pSliderLabels[i] = new Label( this, szName, "" );
+			m_pSliderLabels[i]->SetText( bZH ? spec.pwszZH : spec.pwszEN );
+
+			Q_snprintf( szName, sizeof( szName ), "EnhSliderVal%d", i );
+			m_pSliderValues[i] = new Label( this, szName, "0.00" );
+			m_pSliderValues[i]->SetContentAlignment( Label::a_east );
+
+			Q_snprintf( szName, sizeof( szName ), "EnhSlider%d", i );
+			m_pSliders[i] = new Slider( this, szName );
+			m_pSliders[i]->SetRange( 0, 100 );
+			m_pSliders[i]->SetNumTicks( 10 );
+			m_pSliders[i]->SetDragOnRepositionNob( true );
+			m_pSliders[i]->AddActionSignalTarget( this );
+
+			m_flSliderOrig[i] = spec.flDefault;
+		}
+
 		m_pDefaultsBtn = new Button( this, "EnhDefaults", "" );
 		m_pDefaultsBtn->SetText( bZH ? L"恢复默认" : L"Defaults" );
 		m_pDefaultsBtn->SetCommand( "Defaults" );
@@ -1120,11 +1179,12 @@ public:
 		m_pOKBtn->SetCommand( "OK" );
 
 		m_pCancelBtn = new Button( this, "EnhCancel", "#GameUI_Cancel" );
-		m_pCancelBtn->SetCommand( "Close" );
+		m_pCancelBtn->SetCommand( "Cancel" );
 
-		int w = ScalePx( 490 );
-		int h = ScalePx( 352 );
+		int w = ScalePx( 500 );
+		int h = ScalePx( 374 );
 		SetSize( w, h );
+		SwitchTab( 0 );
 		LayoutControls();
 		MoveToCenterOfScreen();
 	}
@@ -1134,6 +1194,7 @@ public:
 		BaseClass::Activate();
 		input()->SetAppModalSurface( GetVPanel() );
 		LoadFromConVars();
+		SwitchTab( m_nActiveTab );
 		LayoutControls();
 		MoveToCenterOfScreen();
 	}
@@ -1150,12 +1211,47 @@ public:
 		UpdateSubControlEnableStates();
 	}
 
+	MESSAGE_FUNC_PTR( OnSliderMoved, "SliderMoved", panel )
+	{
+		for ( int i = 0; i < NUM_ENHANCE_SLIDERS; ++i )
+		{
+			if ( panel == m_pSliders[i] )
+			{
+				float flVal = SliderPosToFloat( i );
+				UpdateSliderValueLabel( i, flVal );
+				SyncCheckboxFromSlider( i, flVal );
+				// Live preview immediately as user drags the slider!
+				char szCmd[96];
+				Q_snprintf( szCmd, sizeof( szCmd ), "%s %.2f\n", GetSliderSpec( i ).pszConVar, flVal );
+				engine->ClientCmd_Unrestricted( szCmd );
+				break;
+			}
+		}
+	}
+
 	virtual void OnCommand( const char *command )
 	{
 		if ( !Q_stricmp( command, "OK" ) )
 		{
 			ApplyToConVars();
 			Close();
+			return;
+		}
+		if ( !Q_stricmp( command, "Cancel" ) || !Q_stricmp( command, "Close" ) )
+		{
+			RestoreOriginalSliders();
+			Close();
+			return;
+		}
+		if ( !Q_stricmp( command, "TabToggles" ) )
+		{
+			SwitchTab( 0 );
+			return;
+		}
+		if ( !Q_stricmp( command, "TabSliders" ) )
+		{
+			SyncSlidersFromCheckboxes();
+			SwitchTab( 1 );
 			return;
 		}
 		if ( !Q_stricmp( command, "Defaults" ) || !Q_stricmp( command, "PresetMed" ) )
@@ -1185,6 +1281,7 @@ public:
 	{
 		if ( code == KEY_ESCAPE )
 		{
+			RestoreOriginalSliders();
 			Close();
 		}
 		else
@@ -1194,10 +1291,123 @@ public:
 	}
 
 private:
+	static const SliderSpec_t &GetSliderSpec( int idx )
+	{
+		static const SliderSpec_t s_Specs[NUM_ENHANCE_SLIDERS] = {
+			{ "r_sunshadow_intensity", L"太阳阴影亮度",   L"Sun Shadow Brightness", 0.20f, 2.50f, 1.20f },
+			{ "r_sunshadow_filter",    L"太阳阴影柔化",   L"Sun Shadow Softness",   0.50f, 5.00f, 2.50f },
+			{ "r_postfx_ssao",         L"SSAO 遮蔽强度",  L"SSAO Strength",         0.00f, 1.50f, 0.70f },
+			{ "r_postfx_ssr",          L"SSR 倒影强度",   L"SSR Reflection",        0.00f, 1.50f, 0.45f },
+			{ "r_postfx_atmo",         L"大气散射强度",   L"Atmosphere Haze",       0.00f, 1.50f, 0.60f },
+			{ "r_postfx_godrays",      L"体积光束强度",   L"God Rays Strength",     0.00f, 1.50f, 0.55f },
+			{ "r_postfx_bloom",        L"Bloom 泛光强度", L"Bloom Glow",            0.00f, 1.50f, 0.45f },
+			{ "r_postfx_exposure",     L"ACES 曝光亮度",  L"ACES Exposure",         0.70f, 1.60f, 1.12f },
+			{ "r_postfx_saturation",   L"画面色彩饱和度", L"Color Saturation",      0.70f, 1.40f, 1.06f },
+			{ "gyro_sensitivity",      L"陀螺仪灵敏度",   L"Gyro Sensitivity",      0.20f, 4.00f, 1.20f },
+		};
+		return s_Specs[ clamp( idx, 0, NUM_ENHANCE_SLIDERS - 1 ) ];
+	}
+
 	int ScalePx( int baseVal )
 	{
 		int scaled = scheme()->GetProportionalScaledValueEx( GetScheme(), baseVal );
 		return ( scaled > 0 ) ? scaled : baseVal;
+	}
+
+	float SliderPosToFloat( int idx )
+	{
+		const SliderSpec_t &spec = GetSliderSpec( idx );
+		int pos = clamp( m_pSliders[idx]->GetValue(), 0, 100 );
+		return spec.flMin + ( spec.flMax - spec.flMin ) * ( (float)pos / 100.0f );
+	}
+
+	void SetSliderFloat( int idx, float flVal )
+	{
+		const SliderSpec_t &spec = GetSliderSpec( idx );
+		float flClamped = clamp( flVal, spec.flMin, spec.flMax );
+		float flFrac = ( flClamped - spec.flMin ) / Max( spec.flMax - spec.flMin, 0.001f );
+		int pos = clamp( (int)( flFrac * 100.0f + 0.5f ), 0, 100 );
+		m_pSliders[idx]->SetValue( pos, false );
+		UpdateSliderValueLabel( idx, flClamped );
+	}
+
+	void UpdateSliderValueLabel( int idx, float flVal )
+	{
+		char szBuf[32];
+		Q_snprintf( szBuf, sizeof( szBuf ), "%.2f", flVal );
+		m_pSliderValues[idx]->SetText( szBuf );
+	}
+
+	void SyncCheckboxFromSlider( int idx, float flVal )
+	{
+		bool bOn = ( flVal > 0.005f );
+		if ( idx == SLIDER_SSAO )         m_pPostFXSSAO->SetSelected( bOn );
+		else if ( idx == SLIDER_SSR )     m_pPostFXSSR->SetSelected( bOn );
+		else if ( idx == SLIDER_ATMO )    m_pPostFXAtmo->SetSelected( bOn );
+		else if ( idx == SLIDER_GODRAYS ) m_pPostFXGodRay->SetSelected( bOn );
+		else if ( idx == SLIDER_BLOOM )   m_pPostFXBloom->SetSelected( bOn );
+	}
+
+	void SyncSlidersFromCheckboxes()
+	{
+		auto syncOne = [&]( int idx, CheckButton *pChk ) {
+			float cur = SliderPosToFloat( idx );
+			if ( !pChk->IsSelected() )
+				SetSliderFloat( idx, 0.0f );
+			else if ( cur <= 0.005f )
+				SetSliderFloat( idx, GetSliderSpec( idx ).flDefault );
+		};
+		syncOne( SLIDER_SSAO, m_pPostFXSSAO );
+		syncOne( SLIDER_SSR, m_pPostFXSSR );
+		syncOne( SLIDER_ATMO, m_pPostFXAtmo );
+		syncOne( SLIDER_GODRAYS, m_pPostFXGodRay );
+		syncOne( SLIDER_BLOOM, m_pPostFXBloom );
+	}
+
+	void RestoreOriginalSliders()
+	{
+		for ( int i = 0; i < NUM_ENHANCE_SLIDERS; ++i )
+		{
+			char szCmd[96];
+			Q_snprintf( szCmd, sizeof( szCmd ), "%s %.2f\n", GetSliderSpec( i ).pszConVar, m_flSliderOrig[i] );
+			engine->ClientCmd_Unrestricted( szCmd );
+		}
+	}
+
+	void SwitchTab( int nTab )
+	{
+		m_nActiveTab = nTab;
+		bool bZH = IsSunShadowChineseUI();
+		bool bShowToggles = ( nTab == 0 );
+		bool bShowSliders = ( nTab == 1 );
+
+		m_pTabToggles->SetText( bShowToggles ? ( bZH ? L"[ 功能开关 ]" : L"[ Toggles ]" ) : ( bZH ? L"功能开关" : L"Toggles" ) );
+		m_pTabSliders->SetText( bShowSliders ? ( bZH ? L"[ 参数滑块 ]" : L"[ Sliders ]" ) : ( bZH ? L"参数滑块" : L"Sliders" ) );
+
+		m_pSunShadows->SetVisible( bShowToggles );
+		m_pSunCascades->SetVisible( bShowToggles );
+		m_pDLightEnh->SetVisible( bShowToggles );
+		m_pAutoPBR->SetVisible( bShowToggles );
+		m_pAutoNormals->SetVisible( bShowToggles );
+		m_pAutoParallax->SetVisible( bShowToggles );
+		m_pPerfHUD->SetVisible( bShowToggles );
+		m_pGyroAim->SetVisible( bShowToggles );
+		m_pPostFXMaster->SetVisible( bShowToggles );
+		m_pPostFXSSR->SetVisible( bShowToggles );
+		m_pPostFXSSAO->SetVisible( bShowToggles );
+		m_pPostFXAtmo->SetVisible( bShowToggles );
+		m_pPostFXGodRay->SetVisible( bShowToggles );
+		m_pPostFXBloom->SetVisible( bShowToggles );
+		m_pPostFXACES->SetVisible( bShowToggles );
+		m_pPostFXFXAA->SetVisible( bShowToggles );
+		m_pPostFXCAS->SetVisible( bShowToggles );
+
+		for ( int i = 0; i < NUM_ENHANCE_SLIDERS; ++i )
+		{
+			m_pSliderLabels[i]->SetVisible( bShowSliders );
+			m_pSliderValues[i]->SetVisible( bShowSliders );
+			m_pSliders[i]->SetVisible( bShowSliders );
+		}
 	}
 
 	void LayoutControls()
@@ -1205,7 +1415,7 @@ private:
 		int w = GetWide();
 		int h = GetTall();
 		int marginX = ScalePx( 18 );
-		int colGap  = ScalePx( 12 );
+		int colGap  = ScalePx( 14 );
 		int colW    = ( w - marginX * 2 - colGap ) / 2;
 		int col1X   = marginX;
 		int col2X   = marginX + colW + colGap;
@@ -1214,10 +1424,17 @@ private:
 		int gap     = ScalePx( 2 );
 		int secGap  = ScalePx( 6 );
 
-		// Preset bar across top
-		int pY = ScalePx( 34 );
+		// Row 1: Tab buttons (Toggles / Sliders)
+		int tabY = ScalePx( 32 );
+		int tabH = ScalePx( 22 );
+		int tabW = ( w - marginX * 2 - ScalePx( 8 ) ) / 2;
+		m_pTabToggles->SetBounds( marginX, tabY, tabW, tabH );
+		m_pTabSliders->SetBounds( marginX + tabW + ScalePx( 8 ), tabY, tabW, tabH );
+
+		// Row 2: One-click preset buttons
+		int pY = tabY + tabH + ScalePx( 6 );
 		int pH = ScalePx( 22 );
-		int pLblW = ScalePx( 68 );
+		int pLblW = ScalePx( 52 );
 		int pBtnGap = ScalePx( 6 );
 		int pBtnW = ( w - marginX * 2 - pLblW - pBtnGap * 3 ) / 4;
 		m_pPresetLabel->SetBounds( marginX, pY, pLblW, pH );
@@ -1229,7 +1446,7 @@ private:
 
 		int topY = pY + pH + ScalePx( 10 );
 
-		// Left column: Lighting, PBR Materials & Mobile Utils
+		// Tab 0 layout: 2 columns of checkboxes
 		int y1 = topY;
 		m_pSunShadows->SetBounds( col1X, y1, colW, rowH );
 		y1 += rowH + gap;
@@ -1249,7 +1466,6 @@ private:
 		y1 += rowH + gap;
 		m_pGyroAim->SetBounds( col1X, y1, colW, rowH );
 
-		// Right column: Modern 3-Pass PostFX pipeline
 		int y2 = topY;
 		m_pPostFXMaster->SetBounds( col2X, y2, colW, rowH );
 		y2 += rowH + gap;
@@ -1269,9 +1485,25 @@ private:
 		y2 += rowH + gap;
 		m_pPostFXCAS->SetBounds( col2X + indent, y2, colW - indent, rowH );
 
+		// Tab 1 layout: 2 columns x 5 rows of touch-friendly sliders
+		int lblH = ScalePx( 16 );
+		int sldH = ScalePx( 24 );
+		int cellGap = ScalePx( 8 );
+		int valW = ScalePx( 42 );
+		for ( int i = 0; i < NUM_ENHANCE_SLIDERS; ++i )
+		{
+			int col = i / 5;
+			int row = i % 5;
+			int cx = ( col == 0 ) ? col1X : col2X;
+			int cy = topY + row * ( lblH + sldH + cellGap );
+			m_pSliderLabels[i]->SetBounds( cx, cy, colW - valW, lblH );
+			m_pSliderValues[i]->SetBounds( cx + colW - valW, cy, valW, lblH );
+			m_pSliders[i]->SetBounds( cx, cy + lblH, colW, sldH );
+		}
+
 		int btnW = ScalePx( 84 );
 		int btnH = ScalePx( 24 );
-		int btnY = h - btnH - ScalePx( 14 );
+		int btnY = h - btnH - ScalePx( 12 );
 		int btnGap = ScalePx( 8 );
 
 		m_pDefaultsBtn->SetBounds( marginX, btnY, ScalePx( 92 ), btnH );
@@ -1348,6 +1580,16 @@ private:
 		m_pPostFXFXAA->SetSelected( r_postfx_fxaa.IsValid() && r_postfx_fxaa.GetFloat() > 0.001f );
 		m_pPostFXCAS->SetSelected( r_postfx_cas.IsValid() && r_postfx_cas.GetFloat() > 0.001f );
 
+		for ( int i = 0; i < NUM_ENHANCE_SLIDERS; ++i )
+		{
+			const SliderSpec_t &spec = GetSliderSpec( i );
+			ConVarRef ref( spec.pszConVar );
+			float flVal = ref.IsValid() ? ref.GetFloat() : spec.flDefault;
+			m_flSliderOrig[i] = flVal;
+			m_pSliders[i]->SetEnabled( ref.IsValid() );
+			SetSliderFloat( i, flVal );
+		}
+
 		UpdateSubControlEnableStates();
 	}
 
@@ -1379,6 +1621,17 @@ private:
 		m_pPostFXFXAA->SetSelected( nLevel >= 1 );
 		m_pPostFXCAS->SetSelected( nLevel >= 1 );
 
+		// Sync sliders cleanly to preset values
+		SetSliderFloat( SLIDER_SUN_INTENSITY, 1.20f );
+		SetSliderFloat( SLIDER_SUN_FILTER,    ( nLevel >= 2 ) ? 2.50f : 1.80f );
+		SetSliderFloat( SLIDER_SSAO,          ( nLevel >= 3 ) ? 0.80f : ( ( nLevel >= 2 ) ? 0.70f : 0.0f ) );
+		SetSliderFloat( SLIDER_SSR,           ( nLevel >= 3 ) ? 0.55f : 0.0f );
+		SetSliderFloat( SLIDER_ATMO,          ( nLevel >= 2 ) ? 0.60f : 0.0f );
+		SetSliderFloat( SLIDER_GODRAYS,       ( nLevel >= 2 ) ? 0.55f : 0.0f );
+		SetSliderFloat( SLIDER_BLOOM,         ( nLevel >= 3 ) ? 0.55f : ( ( nLevel >= 2 ) ? 0.45f : 0.0f ) );
+		SetSliderFloat( SLIDER_EXPOSURE,      1.12f );
+		SetSliderFloat( SLIDER_SATURATION,    1.06f );
+
 		UpdateSubControlEnableStates();
 	}
 
@@ -1393,15 +1646,20 @@ private:
 		}
 	}
 
+	void ApplyFloatConVar( const char *pszName, float flVal )
+	{
+		char szCmd[96];
+		Q_snprintf( szCmd, sizeof( szCmd ), "%s %.2f\n", pszName, flVal );
+		engine->ClientCmd_Unrestricted( szCmd );
+	}
+
 	void ApplyFloatToggleConVar( const char *pszName, bool bWant, float flDefaultOn )
 	{
 		ConVarRef ref( pszName );
 		bool bCur = ref.IsValid() && ( ref.GetFloat() > 0.001f );
 		if ( bCur != bWant )
 		{
-			char szCmd[96];
-			Q_snprintf( szCmd, sizeof( szCmd ), "%s %.2f\n", pszName, bWant ? flDefaultOn : 0.0f );
-			engine->ClientCmd_Unrestricted( szCmd );
+			ApplyFloatConVar( pszName, bWant ? flDefaultOn : 0.0f );
 		}
 	}
 
@@ -1445,21 +1703,49 @@ private:
 			ApplyBoolConVar( "gyro_enable", m_pGyroAim->IsSelected() );
 		}
 
+		// Apply slider values (respecting toggle checkboxes for toggleable PostFX channels)
+		ApplyFloatConVar( "r_sunshadow_intensity", SliderPosToFloat( SLIDER_SUN_INTENSITY ) );
+		ApplyFloatConVar( "r_sunshadow_filter",    SliderPosToFloat( SLIDER_SUN_FILTER ) );
+		ApplyFloatConVar( "r_postfx_exposure",     SliderPosToFloat( SLIDER_EXPOSURE ) );
+		ApplyFloatConVar( "r_postfx_saturation",   SliderPosToFloat( SLIDER_SATURATION ) );
+		ApplyFloatConVar( "gyro_sensitivity",      SliderPosToFloat( SLIDER_GYRO_SENS ) );
+
 		if ( m_pPostFXMaster->IsEnabled() )
 		{
 			ApplyBoolConVar( "r_postfx_modern", m_pPostFXMaster->IsSelected() );
-			ApplyFloatToggleConVar( "r_postfx_ssr", m_pPostFXSSR->IsSelected(), 0.45f );
-			ApplyFloatToggleConVar( "r_postfx_ssao", m_pPostFXSSAO->IsSelected(), 0.70f );
-			ApplyFloatToggleConVar( "r_postfx_atmo", m_pPostFXAtmo->IsSelected(), 0.60f );
-			ApplyFloatToggleConVar( "r_postfx_godrays", m_pPostFXGodRay->IsSelected(), 0.55f );
-			ApplyFloatToggleConVar( "r_postfx_bloom", m_pPostFXBloom->IsSelected(), 0.45f );
+
+			auto applyToggleSlider = [&]( int idx, CheckButton *pChk ) {
+				float flVal = SliderPosToFloat( idx );
+				if ( !pChk->IsSelected() )
+					flVal = 0.0f;
+				else if ( flVal <= 0.005f )
+					flVal = GetSliderSpec( idx ).flDefault;
+				ApplyFloatConVar( GetSliderSpec( idx ).pszConVar, flVal );
+			};
+			applyToggleSlider( SLIDER_SSR, m_pPostFXSSR );
+			applyToggleSlider( SLIDER_SSAO, m_pPostFXSSAO );
+			applyToggleSlider( SLIDER_ATMO, m_pPostFXAtmo );
+			applyToggleSlider( SLIDER_GODRAYS, m_pPostFXGodRay );
+			applyToggleSlider( SLIDER_BLOOM, m_pPostFXBloom );
+
 			ApplyFloatToggleConVar( "r_postfx_aces", m_pPostFXACES->IsSelected(), 0.75f );
 			ApplyFloatToggleConVar( "r_postfx_fxaa", m_pPostFXFXAA->IsSelected(), 1.00f );
 			ApplyFloatToggleConVar( "r_postfx_cas", m_pPostFXCAS->IsSelected(), 0.40f );
 		}
 
+		// Commit new baselines so Close() won't revert
+		for ( int i = 0; i < NUM_ENHANCE_SLIDERS; ++i )
+		{
+			m_flSliderOrig[i] = SliderPosToFloat( i );
+		}
+
 		engine->ClientCmd_Unrestricted( "host_writeconfig\n" );
 	}
+
+	int m_nActiveTab;
+
+	vgui::Button *m_pTabToggles;
+	vgui::Button *m_pTabSliders;
 
 	vgui::Label *m_pPresetLabel;
 	vgui::Button *m_pPresetOff;
@@ -1484,6 +1770,12 @@ private:
 	vgui::CheckButton *m_pPostFXACES;
 	vgui::CheckButton *m_pPostFXFXAA;
 	vgui::CheckButton *m_pPostFXCAS;
+
+	vgui::Label  *m_pSliderLabels[NUM_ENHANCE_SLIDERS];
+	vgui::Label  *m_pSliderValues[NUM_ENHANCE_SLIDERS];
+	vgui::Slider *m_pSliders[NUM_ENHANCE_SLIDERS];
+	float         m_flSliderOrig[NUM_ENHANCE_SLIDERS];
+
 	vgui::Button *m_pDefaultsBtn;
 	vgui::Button *m_pOKBtn;
 	vgui::Button *m_pCancelBtn;
