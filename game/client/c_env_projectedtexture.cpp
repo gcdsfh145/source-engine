@@ -16,6 +16,8 @@
 #include "igamesystem.h"
 #include "materialsystem/MaterialSystemUtil.h"
 #include "materialsystem/itexture.h"
+#include "vtf/vtf.h"
+#include "pixelwriter.h"
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -256,14 +258,86 @@ void C_EnvProjectedTexture::Simulate( void )
 // never exceeded.
 //-----------------------------------------------------------------------------
 static ConVar r_sunshadow_enable( "r_sunshadow_enable", "1", FCVAR_ARCHIVE, "Enable global real-time dynamic sun shadows from map light_environment." );
+static ConVar r_sunshadow_cascades( "r_sunshadow_cascades", "1", FCVAR_ARCHIVE, "Enable 2-Cascade CSM sun shadows (1 = near high-detail + far wide coverage, 0 = single cascade)." );
 static ConVar r_sunshadow_intensity( "r_sunshadow_intensity", "1.2", FCVAR_ARCHIVE, "Intensity scale for dynamic sun lighting (0.0 - 4.0)." );
 static ConVar r_sunshadow_dist( "r_sunshadow_dist", "1800", FCVAR_ARCHIVE, "Virtual sun shadow camera pullback distance." );
-static ConVar r_sunshadow_fov( "r_sunshadow_fov", "40", FCVAR_ARCHIVE, "Dynamic sun shadow frustum FOV in degrees." );
+static ConVar r_sunshadow_fov( "r_sunshadow_fov", "40", FCVAR_ARCHIVE, "Single-cascade sun shadow frustum FOV in degrees." );
+static ConVar r_sunshadow_near_fov( "r_sunshadow_near_fov", "26", FCVAR_ARCHIVE, "Dual-cascade near (high-detail) sun frustum FOV in degrees." );
+static ConVar r_sunshadow_far_fov( "r_sunshadow_far_fov", "64", FCVAR_ARCHIVE, "Dual-cascade far (wide-coverage) sun frustum FOV in degrees." );
+static ConVar r_sunshadow_far_dist( "r_sunshadow_far_dist", "2600", FCVAR_ARCHIVE, "Dual-cascade far sun shadow pullback distance." );
 static ConVar r_sunshadow_bias( "r_sunshadow_bias", "0.00028", FCVAR_ARCHIVE, "Dynamic sun shadow depth bias." );
 static ConVar r_sunshadow_slopebias( "r_sunshadow_slopebias", "3.5", FCVAR_ARCHIVE, "Dynamic sun shadow slope-scaled depth bias." );
 static ConVar r_sunshadow_filter( "r_sunshadow_filter", "2.5", FCVAR_ARCHIVE, "Dynamic sun shadow PCF filter size." );
 static ConVar r_sunshadow_indoor_fade( "r_sunshadow_indoor_fade", "1", FCVAR_ARCHIVE, "Smoothly fade out dynamic sun shadows when deep indoors without sky visibility." );
 static ConVar r_sunshadow_debug( "r_sunshadow_debug", "0", FCVAR_NONE, "Draw dynamic sun shadow frustum and print parsed light_environment info." );
+
+// Procedural complementary cookie regenerator for 2-Cascade CSM sun shadows:
+// Cascade 0 (near): smooth circular disc; Cascade 1 (far): exact complementary hollow ring
+// so NearCookie(r) + FarCookie(r) == 1.0 across the transition (zero double-brightening, zero seam).
+class CSunCascadeCookieRegenerator : public ITextureRegenerator
+{
+public:
+	CSunCascadeCookieRegenerator( bool bFarRing, float flInnerRatio )
+		: m_bFarRing( bFarRing ), m_flInnerRatio( clamp( flInnerRatio, 0.15f, 0.70f ) ) {}
+
+	void SetInnerRatio( float flRatio )
+	{
+		m_flInnerRatio = clamp( flRatio, 0.15f, 0.70f );
+	}
+
+	static float SmoothStep01( float edge0, float edge1, float x )
+	{
+		float t = clamp( ( x - edge0 ) / Max( edge1 - edge0, 0.0001f ), 0.0f, 1.0f );
+		return t * t * ( 3.0f - 2.0f * t );
+	}
+
+	virtual void RegenerateTextureBits( ITexture *pTexture, IVTFTexture *pVTFTexture, Rect_t *pRect )
+	{
+		int w = pVTFTexture->Width();
+		int h = pVTFTexture->Height();
+		CPixelWriter writer;
+		writer.SetPixelMemory( pVTFTexture->Format(), pVTFTexture->ImageData( 0, 0, 0 ), pVTFTexture->RowSizeInBytes( 0 ) );
+
+		for ( int y = 0; y < h; ++y )
+		{
+			writer.Seek( 0, y );
+			float ny = ( ( (float)y + 0.5f ) / (float)h ) * 2.0f - 1.0f;
+			for ( int x = 0; x < w; ++x )
+			{
+				float nx = ( ( (float)x + 0.5f ) / (float)w ) * 2.0f - 1.0f;
+				float r = sqrtf( nx * nx + ny * ny );
+				float val = 0.0f;
+
+				if ( !m_bFarRing )
+				{
+					val = 1.0f - SmoothStep01( 0.72f, 0.96f, r );
+				}
+				else
+				{
+					float innerIn = SmoothStep01( 0.72f * m_flInnerRatio, 0.96f * m_flInnerRatio, r );
+					float outerOut = 1.0f - SmoothStep01( 0.76f, 0.96f, r );
+					val = innerIn * outerOut;
+				}
+
+				if ( x == 0 || y == 0 || x == w - 1 || y == h - 1 )
+					val = 0.0f;
+
+				// Flashlight cookie textures are sampled with hardware sRGB-to-linear (EnableSRGBRead=true).
+				// Encode linear blend weights as sRGB (val^(1/2.2)) so NearLinear + FarLinear == 1.0
+				// with zero dark gray seam across the cascade transition ring.
+				float srgbVal = ( val > 0.0001f ) ? powf( clamp( val, 0.0f, 1.0f ), 1.0f / 2.2f ) : 0.0f;
+				int c = clamp( (int)( srgbVal * 255.0f + 0.5f ), 0, 255 );
+				writer.WritePixel( c, c, c, 255 );
+			}
+		}
+	}
+
+	virtual void Release() {}
+
+private:
+	bool  m_bFarRing;
+	float m_flInnerRatio;
+};
 
 static bool ParseEntityQuotedToken( const char *&pCursor, char *pOut, int nOutSize )
 {
@@ -291,9 +365,15 @@ static bool ParseEntityQuotedToken( const char *&pCursor, char *pOut, int nOutSi
 class CClientSunShadowSystem : public CAutoGameSystemPerFrame
 {
 public:
-	CClientSunShadowSystem() : CAutoGameSystemPerFrame( "CClientSunShadowSystem" )
+	CClientSunShadowSystem()
+		: CAutoGameSystemPerFrame( "CClientSunShadowSystem" ),
+		  m_NearCookieRegen( false, 0.35f ),
+		  m_FarCookieRegen( true, 0.35f )
 	{
 		m_LightHandle = CLIENTSHADOW_INVALID_HANDLE;
+		m_FarLightHandle = CLIENTSHADOW_INVALID_HANDLE;
+		m_nActiveCascades = 0;
+		m_flLastFarInnerRatio = -1.0f;
 		m_bMapParsed = false;
 		m_bMapHasSun = false;
 		m_vecSunDir.Init( 0.0f, 0.0f, -1.0f );
@@ -302,12 +382,15 @@ public:
 		m_vecSunColor.Init( 1.0f, 0.96f, 0.90f );
 		m_flMapBrightnessScale = 1.0f;
 		m_flSkyVisSmoothed = 1.0f;
+		m_flNoSkyDuration = 0.0f;
 	}
 
 	virtual void Shutdown()
 	{
 		DestroySunLight();
 		m_SunTexture.Shutdown();
+		m_NearCookieTex.Shutdown();
+		m_FarCookieTex.Shutdown();
 	}
 
 	virtual void LevelInitPostEntity()
@@ -316,6 +399,7 @@ public:
 		m_bMapParsed = false;
 		m_bMapHasSun = false;
 		m_flSkyVisSmoothed = 1.0f;
+		m_flNoSkyDuration = 0.0f;
 		ParseMapLightEnvironment();
 	}
 
@@ -325,6 +409,7 @@ public:
 		m_bMapParsed = false;
 		m_bMapHasSun = false;
 		m_flSkyVisSmoothed = 1.0f;
+		m_flNoSkyDuration = 0.0f;
 	}
 
 	virtual void Update( float frametime )
@@ -376,16 +461,29 @@ public:
 		Vector vCamFwd;
 		pPlayer->EyeVectors( &vCamFwd );
 
-		// Smooth sky-visibility attenuation when deep indoors without any sky sightline.
+		// View-independent deep-indoor sky visibility check with 1.5s hysteresis so walking
+		// under overhangs/trees/doorways or turning the camera NEVER causes sun bright/dark flicker.
 		float flDt = clamp( frametime, 0.0f, 0.1f );
 		if ( r_sunshadow_indoor_fade.GetBool() )
 		{
-			float flTargetVis = ComputeSkyVisibility( pPlayer, vEyePos, vCamFwd );
-			float flRate = ( flTargetVis > m_flSkyVisSmoothed ) ? 5.0f : 2.2f;
-			m_flSkyVisSmoothed = Approach( flTargetVis, m_flSkyVisSmoothed, flDt * flRate );
+			bool bSeesSky = HasNearbySkyVisibility( pPlayer, vEyePos );
+			if ( bSeesSky )
+			{
+				m_flNoSkyDuration = 0.0f;
+				m_flSkyVisSmoothed = Approach( 1.0f, m_flSkyVisSmoothed, flDt * 2.5f );
+			}
+			else
+			{
+				m_flNoSkyDuration += flDt;
+				if ( m_flNoSkyDuration > 1.5f )
+				{
+					m_flSkyVisSmoothed = Approach( 0.0f, m_flSkyVisSmoothed, flDt * 0.8f );
+				}
+			}
 		}
 		else
 		{
+			m_flNoSkyDuration = 0.0f;
 			m_flSkyVisSmoothed = 1.0f;
 		}
 
@@ -438,83 +536,92 @@ public:
 		}
 
 		float flDist = clamp( r_sunshadow_dist.GetFloat(), 800.0f, 6000.0f );
-		float flFOV = clamp( r_sunshadow_fov.GetFloat(), 12.0f, 65.0f );
 		float flDepthRes = ( r_flashlightdepthres.IsValid() && r_flashlightdepthres.GetInt() >= 256 )
 			? (float)r_flashlightdepthres.GetInt()
 			: 1024.0f;
 
-		Vector vTargetCenter = vEyePos + vCamFwdFlat * 220.0f;
+		// Dual-cascade CSM uses 2 of our 4 depth slots (leaving 2 for flashlight + map projected texture).
+		// Both cascades share the EXACT same pullback distance and snapped light origin so
+		// NearCookie + FarCookie stays 100% locked across all terrain heights (zero parallax ring).
+		bool bUseDualCascade = r_sunshadow_cascades.GetBool() && ( s_nActiveMapProjectedTextures <= 1 );
+		float flNearFOV = bUseDualCascade
+			? clamp( r_sunshadow_near_fov.GetFloat(), 14.0f, 42.0f )
+			: clamp( r_sunshadow_fov.GetFloat(), 12.0f, 65.0f );
+		float flFarFOV  = clamp( r_sunshadow_far_fov.GetFloat(), Max( flNearFOV + 16.0f, 45.0f ), 80.0f );
+		float flSharedDist = bUseDualCascade
+			? clamp( r_sunshadow_far_dist.GetFloat(), 1600.0f, 6000.0f )
+			: flDist;
 
-		// Snap target center to shadow-map texel grid in sun light space to eliminate edge shimmering.
-		float flWorldSpan = 2.0f * flDist * tanf( DEG2RAD( flFOV * 0.5f ) );
-		float flTexelWorldSize = flWorldSpan / flDepthRes;
-		if ( flTexelWorldSize > 0.001f )
+		float flNearTan = tanf( DEG2RAD( flNearFOV * 0.5f ) );
+		float flFarTan  = tanf( DEG2RAD( flFarFOV * 0.5f ) );
+		float flInnerRatio = clamp( flNearTan / Max( flFarTan, 0.01f ), 0.15f, 0.70f );
+
+		ITexture *pNearTex = m_SunTexture;
+		ITexture *pFarTex = NULL;
+		if ( bUseDualCascade )
 		{
-			float flRightCoord = DotProduct( vTargetCenter, m_vecSunRight );
-			float flUpCoord = DotProduct( vTargetCenter, m_vecSunUp );
-			float flFwdCoord = DotProduct( vTargetCenter, m_vecSunDir );
-
-			flRightCoord = floorf( flRightCoord / flTexelWorldSize + 0.5f ) * flTexelWorldSize;
-			flUpCoord = floorf( flUpCoord / flTexelWorldSize + 0.5f ) * flTexelWorldSize;
-
-			vTargetCenter = m_vecSunRight * flRightCoord + m_vecSunUp * flUpCoord + m_vecSunDir * flFwdCoord;
+			EnsureCascadeCookies( flInnerRatio );
+			if ( m_NearCookieTex.IsValid() && !m_NearCookieTex->IsError() &&
+			     m_FarCookieTex.IsValid() && !m_FarCookieTex->IsError() )
+			{
+				pNearTex = m_NearCookieTex;
+				pFarTex  = m_FarCookieTex;
+			}
+			else
+			{
+				bUseDualCascade = false;
+				flSharedDist = flDist;
+			}
 		}
 
-		Vector vLightOrigin = vTargetCenter - m_vecSunDir * flDist;
+		Vector vBaseCenter = vEyePos + vCamFwdFlat * ( bUseDualCascade ? 260.0f : 220.0f );
 
-		FlashlightState_t state;
-		state.m_vecLightOrigin = vLightOrigin;
-		BasisToQuaternion( m_vecSunDir, m_vecSunRight, m_vecSunUp, state.m_quatOrientation );
-
-		state.m_fHorizontalFOVDegrees = flFOV;
-		state.m_fVerticalFOVDegrees = flFOV;
-
-		// Constant attenuation so sunlight strength stays uniform across the coverage cone.
-		state.m_fConstantAtten = 1.0f;
-		state.m_fLinearAtten = 0.0f;
-		state.m_fQuadraticAtten = 0.0f;
-
-		state.m_Color[0] = m_vecSunColor.x * flIntensity;
-		state.m_Color[1] = m_vecSunColor.y * flIntensity;
-		state.m_Color[2] = m_vecSunColor.z * flIntensity;
-		state.m_Color[3] = 0.0f;
-
-		// Tight NearZ/FarZ frustum for high 16/24-bit depth precision; 0.6 * FarZ > flDist keeps
-		// endFalloffFactor at 1.0 around the player while smoothly fading deeper geometry.
-		state.m_NearZ = Max( 128.0f, flDist - 1400.0f );
-		state.m_FarZ = flDist + 1800.0f;
-
-		state.m_bEnableShadows = true;
-		state.m_bDrawShadowFrustum = r_sunshadow_debug.GetBool();
-		state.m_flShadowMapResolution = flDepthRes;
-		state.m_flShadowFilterSize = clamp( r_sunshadow_filter.GetFloat(), 0.5f, 8.0f );
-		state.m_flShadowSlopeScaleDepthBias = r_sunshadow_slopebias.GetFloat();
-		state.m_flShadowDepthBias = r_sunshadow_bias.GetFloat();
-		state.m_flShadowAtten = 0.0f;
-		state.m_nShadowQuality = 1;
-
-		state.m_pSpotlightTexture = m_SunTexture;
-		state.m_nSpotlightTextureFrame = 0;
-
-		if ( m_LightHandle == CLIENTSHADOW_INVALID_HANDLE )
+		// Snap shared center to the wider cascade's texel grid so both cascades have identical origin
+		float flSnapSpan = 2.0f * flSharedDist * ( bUseDualCascade ? flFarTan : flNearTan );
+		float flSnapTexel = flSnapSpan / flDepthRes;
+		if ( flSnapTexel > 0.001f )
 		{
-			m_LightHandle = g_pClientShadowMgr->CreateFlashlight( state );
-			if ( m_LightHandle != CLIENTSHADOW_INVALID_HANDLE )
-			{
-				g_pClientShadowMgr->SetFlashlightTarget( m_LightHandle, NULL );
-				g_pClientShadowMgr->SetFlashlightLightWorld( m_LightHandle, true );
-			}
+			float flRightCoord = floorf( DotProduct( vBaseCenter, m_vecSunRight ) / flSnapTexel + 0.5f ) * flSnapTexel;
+			float flUpCoord    = floorf( DotProduct( vBaseCenter, m_vecSunUp )    / flSnapTexel + 0.5f ) * flSnapTexel;
+			float flFwdCoord   = DotProduct( vBaseCenter, m_vecSunDir );
+			vBaseCenter = m_vecSunRight * flRightCoord + m_vecSunUp * flUpCoord + m_vecSunDir * flFwdCoord;
+		}
+
+		UpdateSingleSunCascade(
+			m_LightHandle,
+			vBaseCenter,
+			flSharedDist,
+			flNearFOV,
+			flDepthRes,
+			flIntensity,
+			clamp( r_sunshadow_filter.GetFloat(), 0.5f, 8.0f ),
+			r_sunshadow_bias.GetFloat(),
+			r_sunshadow_slopebias.GetFloat(),
+			pNearTex );
+
+		if ( bUseDualCascade && pFarTex )
+		{
+			UpdateSingleSunCascade(
+				m_FarLightHandle,
+				vBaseCenter,
+				flSharedDist,
+				flFarFOV,
+				flDepthRes,
+				flIntensity,
+				clamp( r_sunshadow_filter.GetFloat() * 1.15f, 0.5f, 8.0f ),
+				r_sunshadow_bias.GetFloat() * 1.45f,
+				r_sunshadow_slopebias.GetFloat() * 1.15f,
+				pFarTex );
+			m_nActiveCascades = 2;
 		}
 		else
 		{
-			g_pClientShadowMgr->UpdateFlashlightState( m_LightHandle, state );
-		}
-
-		if ( m_LightHandle != CLIENTSHADOW_INVALID_HANDLE )
-		{
-			g_pClientShadowMgr->UpdateProjectedTexture( m_LightHandle, true );
+			DestroyFarSunLight();
+			m_nActiveCascades = ( m_LightHandle != CLIENTSHADOW_INVALID_HANDLE ) ? 1 : 0;
 		}
 	}
+
+	int GetActiveCascadeCount() const { return m_nActiveCascades; }
 
 	bool GetSunPostFXInfo( Vector &vOutToSunDir, Vector &vOutSunColor, float &flOutSunStrength )
 	{
@@ -532,13 +639,127 @@ public:
 	}
 
 private:
+	void EnsureCascadeCookies( float flInnerRatio )
+	{
+		if ( !materials )
+			return;
+
+		int nFlags = TEXTUREFLAGS_CLAMPS | TEXTUREFLAGS_CLAMPT | TEXTUREFLAGS_NOMIP | TEXTUREFLAGS_NOLOD | TEXTUREFLAGS_SINGLECOPY;
+		if ( !m_NearCookieTex.IsValid() )
+		{
+			ITexture *pTex = materials->CreateProceduralTexture(
+				"__sun_csm_near_cookie", TEXTURE_GROUP_OTHER, 128, 128, IMAGE_FORMAT_RGBA8888, nFlags );
+			if ( pTex && !pTex->IsError() )
+			{
+				pTex->SetTextureRegenerator( &m_NearCookieRegen );
+				pTex->Download();
+				m_NearCookieTex.Init( pTex );
+			}
+		}
+		if ( !m_FarCookieTex.IsValid() )
+		{
+			m_FarCookieRegen.SetInnerRatio( flInnerRatio );
+			m_flLastFarInnerRatio = flInnerRatio;
+			ITexture *pTex = materials->CreateProceduralTexture(
+				"__sun_csm_far_cookie", TEXTURE_GROUP_OTHER, 128, 128, IMAGE_FORMAT_RGBA8888, nFlags );
+			if ( pTex && !pTex->IsError() )
+			{
+				pTex->SetTextureRegenerator( &m_FarCookieRegen );
+				pTex->Download();
+				m_FarCookieTex.Init( pTex );
+			}
+		}
+		else if ( fabsf( flInnerRatio - m_flLastFarInnerRatio ) > 0.02f )
+		{
+			m_FarCookieRegen.SetInnerRatio( flInnerRatio );
+			m_flLastFarInnerRatio = flInnerRatio;
+			m_FarCookieTex->Download();
+		}
+	}
+
+	void UpdateSingleSunCascade(
+		ClientShadowHandle_t &handle,
+		const Vector &vTargetCenter,
+		float flDist,
+		float flFOV,
+		float flDepthRes,
+		float flIntensity,
+		float flFilter,
+		float flBias,
+		float flSlopeBias,
+		ITexture *pCookieTex )
+	{
+		Vector vLightOrigin = vTargetCenter - m_vecSunDir * flDist;
+
+		FlashlightState_t state;
+		state.m_vecLightOrigin = vLightOrigin;
+		BasisToQuaternion( m_vecSunDir, m_vecSunRight, m_vecSunUp, state.m_quatOrientation );
+
+		state.m_fHorizontalFOVDegrees = flFOV;
+		state.m_fVerticalFOVDegrees = flFOV;
+
+		state.m_fConstantAtten = 1.0f;
+		state.m_fLinearAtten = 0.0f;
+		state.m_fQuadraticAtten = 0.0f;
+
+		state.m_Color[0] = m_vecSunColor.x * flIntensity;
+		state.m_Color[1] = m_vecSunColor.y * flIntensity;
+		state.m_Color[2] = m_vecSunColor.z * flIntensity;
+		state.m_Color[3] = 0.0f;
+
+		state.m_NearZ = Max( 128.0f, flDist - 1600.0f );
+		state.m_FarZ  = flDist + 2200.0f;
+
+		state.m_bEnableShadows = true;
+		state.m_bDrawShadowFrustum = r_sunshadow_debug.GetBool();
+		state.m_flShadowMapResolution = flDepthRes;
+		state.m_flShadowFilterSize = flFilter;
+		state.m_flShadowSlopeScaleDepthBias = flSlopeBias;
+		state.m_flShadowDepthBias = flBias;
+		state.m_flShadowAtten = 0.0f;
+		state.m_nShadowQuality = 1;
+
+		state.m_pSpotlightTexture = pCookieTex;
+		state.m_nSpotlightTextureFrame = 0;
+
+		if ( handle == CLIENTSHADOW_INVALID_HANDLE )
+		{
+			handle = g_pClientShadowMgr->CreateFlashlight( state );
+			if ( handle != CLIENTSHADOW_INVALID_HANDLE )
+			{
+				g_pClientShadowMgr->SetFlashlightTarget( handle, NULL );
+				g_pClientShadowMgr->SetFlashlightLightWorld( handle, true );
+			}
+		}
+		else
+		{
+			g_pClientShadowMgr->UpdateFlashlightState( handle, state );
+		}
+
+		if ( handle != CLIENTSHADOW_INVALID_HANDLE )
+		{
+			g_pClientShadowMgr->UpdateProjectedTexture( handle, true );
+		}
+	}
+
+	void DestroyFarSunLight()
+	{
+		if ( m_FarLightHandle != CLIENTSHADOW_INVALID_HANDLE )
+		{
+			g_pClientShadowMgr->DestroyFlashlight( m_FarLightHandle );
+			m_FarLightHandle = CLIENTSHADOW_INVALID_HANDLE;
+		}
+	}
+
 	void DestroySunLight()
 	{
+		DestroyFarSunLight();
 		if ( m_LightHandle != CLIENTSHADOW_INVALID_HANDLE )
 		{
 			g_pClientShadowMgr->DestroyFlashlight( m_LightHandle );
 			m_LightHandle = CLIENTSHADOW_INVALID_HANDLE;
 		}
+		m_nActiveCascades = 0;
 	}
 
 	bool TraceHitsSky( const Vector &vStart, const Vector &vDir, C_BasePlayer *pPlayer ) const
@@ -552,61 +773,60 @@ private:
 		return ( ( tr.surface.flags & ( SURF_SKY | SURF_SKY2D ) ) != 0 );
 	}
 
-	float ComputeSkyVisibility( C_BasePlayer *pPlayer, const Vector &vEyePos, const Vector &vCamFwd ) const
+	bool HasNearbySkyVisibility( C_BasePlayer *pPlayer, const Vector &vEyePos ) const
 	{
 		Vector vToSun = -m_vecSunDir;
 		Vector vUp( 0.0f, 0.0f, 1.0f );
+		Vector vOrigin = vEyePos + Vector( 0, 0, 12 );
 
-		// Direct check from player eye toward sun and straight up.
-		if ( TraceHitsSky( vEyePos + Vector( 0, 0, 8 ), vToSun, pPlayer ) )
-			return 1.0f;
-		if ( TraceHitsSky( vEyePos + Vector( 0, 0, 8 ), vUp, pPlayer ) )
-			return 1.0f;
+		// Direct checks: straight up, toward sun, and 45-degree sky dome rays (100% view-independent)
+		if ( TraceHitsSky( vOrigin, vToSun, pPlayer ) )
+			return true;
+		if ( TraceHitsSky( vOrigin, vUp, pPlayer ) )
+			return true;
 
-		// Check reachable look-ahead points so standing inside a room looking out a window
-		// or doorway still receives real-time sunlight streaming inside.
-		Vector vFwdFlat( vCamFwd.x, vCamFwd.y, 0.0f );
-		if ( vFwdFlat.LengthSqr() > 0.001f )
+		static const Vector s_DomeDirs[8] = {
+			Vector(  0.707f,  0.000f, 0.707f ),
+			Vector( -0.707f,  0.000f, 0.707f ),
+			Vector(  0.000f,  0.707f, 0.707f ),
+			Vector(  0.000f, -0.707f, 0.707f ),
+			Vector(  0.500f,  0.500f, 0.707f ),
+			Vector( -0.500f,  0.500f, 0.707f ),
+			Vector(  0.500f, -0.500f, 0.707f ),
+			Vector( -0.500f, -0.500f, 0.707f ),
+		};
+		for ( int i = 0; i < 8; ++i )
 		{
-			VectorNormalize( vFwdFlat );
-			trace_t trReach;
-			UTIL_TraceLine( vEyePos, vEyePos + vFwdFlat * 420.0f, MASK_OPAQUE, pPlayer, COLLISION_GROUP_NONE, &trReach );
-			float flReachDist = trReach.fraction * 420.0f;
-			if ( flReachDist > 48.0f )
-			{
-				Vector vProbe1 = vEyePos + vFwdFlat * Min( flReachDist - 16.0f, 180.0f ) + Vector( 0, 0, 16 );
-				if ( TraceHitsSky( vProbe1, vToSun, pPlayer ) )
-					return 1.0f;
-
-				if ( flReachDist > 200.0f )
-				{
-					Vector vProbe2 = vEyePos + vFwdFlat * ( flReachDist - 16.0f ) + Vector( 0, 0, 16 );
-					if ( TraceHitsSky( vProbe2, vToSun, pPlayer ) )
-						return 1.0f;
-				}
-			}
+			if ( TraceHitsSky( vOrigin, s_DomeDirs[i], pPlayer ) )
+				return true;
 		}
 
-		// Cardinal probes around the player (clamped by reachable geometry).
-		static const Vector s_Offsets[4] = {
-			Vector( 160.0f, 0.0f, 0.0f ),
-			Vector( -160.0f, 0.0f, 0.0f ),
-			Vector( 0.0f, 160.0f, 0.0f ),
-			Vector( 0.0f, -160.0f, 0.0f )
+		// 8-direction horizontal reach probes up to 520u so standing under bridges/porches/doorways
+		// never dims the sunlit outdoor world visible around you.
+		static const Vector s_HorizDirs[8] = {
+			Vector(  1.000f,  0.000f, 0.0f ),
+			Vector( -1.000f,  0.000f, 0.0f ),
+			Vector(  0.000f,  1.000f, 0.0f ),
+			Vector(  0.000f, -1.000f, 0.0f ),
+			Vector(  0.707f,  0.707f, 0.0f ),
+			Vector( -0.707f,  0.707f, 0.0f ),
+			Vector(  0.707f, -0.707f, 0.0f ),
+			Vector( -0.707f, -0.707f, 0.0f ),
 		};
-		for ( int i = 0; i < 4; ++i )
+		for ( int i = 0; i < 8; ++i )
 		{
 			trace_t trSide;
-			UTIL_TraceLine( vEyePos, vEyePos + s_Offsets[i], MASK_OPAQUE, pPlayer, COLLISION_GROUP_NONE, &trSide );
-			if ( trSide.fraction > 0.25f )
+			UTIL_TraceLine( vOrigin, vOrigin + s_HorizDirs[i] * 520.0f, MASK_OPAQUE, pPlayer, COLLISION_GROUP_NONE, &trSide );
+			float flReach = trSide.fraction * 520.0f;
+			if ( flReach > 64.0f )
 			{
-				Vector vProbe = vEyePos + s_Offsets[i] * ( trSide.fraction * 0.9f ) + Vector( 0, 0, 12 );
-				if ( TraceHitsSky( vProbe, vToSun, pPlayer ) )
-					return 1.0f;
+				Vector vProbe = vOrigin + s_HorizDirs[i] * ( flReach - 16.0f );
+				if ( TraceHitsSky( vProbe, vToSun, pPlayer ) || TraceHitsSky( vProbe, vUp, pPlayer ) )
+					return true;
 			}
 		}
 
-		return 0.0f;
+		return false;
 	}
 
 	void ParseMapLightEnvironment()
@@ -806,7 +1026,14 @@ private:
 	}
 
 	ClientShadowHandle_t m_LightHandle;
+	ClientShadowHandle_t m_FarLightHandle;
 	CTextureReference m_SunTexture;
+	CTextureReference m_NearCookieTex;
+	CTextureReference m_FarCookieTex;
+	CSunCascadeCookieRegenerator m_NearCookieRegen;
+	CSunCascadeCookieRegenerator m_FarCookieRegen;
+	int m_nActiveCascades;
+	float m_flLastFarInnerRatio;
 	bool m_bMapParsed;
 	bool m_bMapHasSun;
 	Vector m_vecSunDir;
@@ -815,6 +1042,7 @@ private:
 	Vector m_vecSunColor;
 	float m_flMapBrightnessScale;
 	float m_flSkyVisSmoothed;
+	float m_flNoSkyDuration;
 };
 
 static CClientSunShadowSystem g_ClientSunShadowSystem;
@@ -822,5 +1050,10 @@ static CClientSunShadowSystem g_ClientSunShadowSystem;
 bool GetClientSunPostFXInfo( Vector &vOutToSunDir, Vector &vOutSunColor, float &flOutSunStrength )
 {
 	return g_ClientSunShadowSystem.GetSunPostFXInfo( vOutToSunDir, vOutSunColor, flOutSunStrength );
+}
+
+int GetClientSunShadowCascadeCount()
+{
+	return g_ClientSunShadowSystem.GetActiveCascadeCount();
 }
 

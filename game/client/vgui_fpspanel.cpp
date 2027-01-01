@@ -23,7 +23,10 @@
 #include "tier0/memdbgon.h"
 
 static ConVar cl_showfps( "cl_showfps", "0", 0, "Draw fps meter at top of screen (1 = fps, 2 = smooth fps)" );
+static ConVar cl_perf_hud( "cl_perf_hud", "0", FCVAR_ARCHIVE, "Draw compact performance & active graphics pipeline HUD (FPS, ms, CSM/PBR/PostFX)." );
 static ConVar cl_showpos( "cl_showpos", "0", 0, "Draw current position at top of screen" );
+
+extern int GetClientSunShadowCascadeCount();
 static ConVar cl_showbattery( "cl_showbattery", "0", 0, "Draw current battery level at top of screen when on battery power" );
 
 extern bool g_bDisplayParticlePerformance;
@@ -70,7 +73,7 @@ private:
 	float			m_lastBatteryPercent;
 };
 
-#define FPS_PANEL_WIDTH 300
+#define FPS_PANEL_WIDTH 380
 
 //-----------------------------------------------------------------------------
 // Purpose: 
@@ -161,6 +164,15 @@ bool CFPSPanel::ShouldDraw( void )
 {
 	if ( g_bDisplayParticlePerformance )
 		return true;
+	if ( cl_perf_hud.GetBool() && gpGlobals->absoluteframetime > 0 )
+	{
+		if ( !m_bLastDraw )
+		{
+			m_bLastDraw = true;
+			InitAverages();
+		}
+		return true;
+	}
 	if ( ( !cl_showfps.GetInt() || ( gpGlobals->absoluteframetime <= 0 ) ) &&
 		 ( !cl_showpos.GetInt() ) )
 	{
@@ -274,6 +286,60 @@ void CFPSPanel::Paint()
 			}
 		}
 	}
+	if ( cl_perf_hud.GetBool() && realFrameTime > 0.0f && m_lastRealTime != -1.0f )
+	{
+		const float flWeight = 0.12f;
+		float flInstFps = 1.0f / realFrameTime;
+		if ( m_AverageFPS < 0.0f )
+			m_AverageFPS = flInstFps;
+		else
+			m_AverageFPS = m_AverageFPS * ( 1.0f - flWeight ) + flInstFps * flWeight;
+
+		int nFps = (int)( m_AverageFPS + 0.5f );
+		float flMs = ( m_AverageFPS > 0.1f ) ? ( 1000.0f / m_AverageFPS ) : ( realFrameTime * 1000.0f );
+
+		unsigned char r = 255, g = 80, b = 80;
+		if ( nFps >= 55 )      { r = 90;  g = 255; b = 120; }
+		else if ( nFps >= 35 ) { r = 255; g = 225; b = 80;  }
+
+		int yLine = 2 + i * ( vgui::surface()->GetFontTall( m_hFont ) + 2 );
+		g_pMatSystemSurface->DrawColoredText( m_hFont, x, yLine, r, g, b, 255,
+			"DXVK | %3d FPS  (%.1f ms)", nFps, flMs );
+		i++;
+
+		// Build compact active graphics pipeline status line
+		static ConVarRef refPBR( "mat_autopbr_enable" );
+		static ConVarRef refPost( "r_postfx_modern" );
+		static ConVarRef refSSR( "r_postfx_ssr" );
+		static ConVarRef refSSAO( "r_postfx_ssao" );
+		static ConVarRef refAtmo( "r_postfx_atmo" );
+		static ConVarRef refBloom( "r_postfx_bloom" );
+		static ConVarRef refFXAA( "r_postfx_fxaa" );
+		static ConVarRef refDLight( "r_dlight_enhance" );
+
+		char szPipe[128];
+		szPipe[0] = '\0';
+		int nCasc = GetClientSunShadowCascadeCount();
+		if ( nCasc >= 2 )      Q_strncat( szPipe, "CSM2 ", sizeof( szPipe ) );
+		else if ( nCasc == 1 ) Q_strncat( szPipe, "CSM1 ", sizeof( szPipe ) );
+		if ( refPBR.IsValid() && refPBR.GetBool() )     Q_strncat( szPipe, "PBR ", sizeof( szPipe ) );
+		if ( refDLight.IsValid() && refDLight.GetBool() ) Q_strncat( szPipe, "DLIGHT ", sizeof( szPipe ) );
+		if ( refPost.IsValid() && refPost.GetBool() )
+		{
+			if ( refSSR.IsValid() && refSSR.GetFloat() > 0.001f )   Q_strncat( szPipe, "SSR ", sizeof( szPipe ) );
+			if ( refSSAO.IsValid() && refSSAO.GetFloat() > 0.001f ) Q_strncat( szPipe, "SSAO ", sizeof( szPipe ) );
+			if ( refAtmo.IsValid() && refAtmo.GetFloat() > 0.001f ) Q_strncat( szPipe, "ATMO ", sizeof( szPipe ) );
+			if ( refBloom.IsValid() && refBloom.GetFloat() > 0.001f ) Q_strncat( szPipe, "BLOOM ", sizeof( szPipe ) );
+			if ( refFXAA.IsValid() && refFXAA.GetFloat() > 0.001f ) Q_strncat( szPipe, "FXAA ", sizeof( szPipe ) );
+		}
+		if ( !szPipe[0] )
+			Q_strncpy( szPipe, "VANILLA", sizeof( szPipe ) );
+
+		yLine = 2 + i * ( vgui::surface()->GetFontTall( m_hFont ) + 2 );
+		g_pMatSystemSurface->DrawColoredText( m_hFont, x, yLine, 175, 225, 255, 235, "%s", szPipe );
+		i++;
+	}
+
 	m_lastRealTime = gpGlobals->realtime;
 
 	int nShowPosMode = cl_showpos.GetInt();

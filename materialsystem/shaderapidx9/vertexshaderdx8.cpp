@@ -70,6 +70,11 @@ static const unsigned char *FindEmbeddedShaderVCS( const char *pShaderName, int 
 		nOutSize = (int)sizeof( s_EmbeddedVCS_modern_aa_bloom_ps30 );
 		return s_EmbeddedVCS_modern_aa_bloom_ps30;
 	}
+	if ( !V_stricmp( pShaderName, "modern_ssr_ps30" ) )
+	{
+		nOutSize = (int)sizeof( s_EmbeddedVCS_modern_ssr_ps30 );
+		return s_EmbeddedVCS_modern_ssr_ps30;
+	}
 	return FindEmbeddedPBRShaderVCS( pShaderName, nOutSize );
 }
 #include "tier1/lzmaDecoder.h"

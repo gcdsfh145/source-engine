@@ -1,0 +1,150 @@
+//=============================================================================
+// Modern PostFX Pass 0 Pixel Shader: Screen-Space Reflections (SSR, SM 3.0)
+// Compiled natively with vkd3d-compiler (-b d3dbc -p ps_3_0) and packed as VCS v6
+// Compact branchless 6-step jittered SSR (< 480 SM3.0 instructions, mobile-fast)
+//=============================================================================
+
+sampler2D ColorTex : register(s0);
+sampler2D DepthTex : register(s1);
+
+float4 g_Params0     : register(c0); // x=ssrStrength, y=maxRayDist, z=thickness, w=fresnelBias
+float4 g_Params1     : register(c1); // x=aspectRatio, y=tanHalfFovY, z=floorGloss, w=wallGloss
+float4 g_WorldUpView : register(c2); // xyz=worldUp in view space (+X=right,+Y=up,+Z=fwd), w=outdoorVis
+float4 g_TexelSize   : register(c4); // xy=1/width, 1/height (auto-set by screenspace_general)
+
+struct PS_INPUT
+{
+    float2 uv : TEXCOORD0;
+};
+
+float4 main(PS_INPUT i) : COLOR0
+{
+    float2 uv = i.uv;
+    float2 texel = g_TexelSize.xy;
+
+    float3 baseCol = tex2D(ColorTex, uv).rgb;
+    float d0 = tex2D(DepthTex, uv).a;
+
+    if (g_Params0.x <= 0.001 || d0 <= 0.032 || d0 >= 0.96)
+    {
+        return float4(baseCol, d0);
+    }
+
+    float aspect = max(g_Params1.x, 0.5);
+    float tanHalf = max(g_Params1.y, 0.25);
+    float sx = aspect * tanHalf;
+    float sy = tanHalf;
+
+    // View-space position P0 and compact bilateral depth derivatives
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float3 P0 = float3(ndc.x * sx * d0, ndc.y * sy * d0, d0);
+
+    float dL = tex2D(DepthTex, uv + float2(-texel.x, 0.0)).a;
+    float dR = tex2D(DepthTex, uv + float2( texel.x, 0.0)).a;
+    float dU = tex2D(DepthTex, uv + float2(0.0, -texel.y)).a;
+    float dD = tex2D(DepthTex, uv + float2(0.0,  texel.y)).a;
+
+    float ddx = (abs(dR - d0) < abs(d0 - dL)) ? (dR - d0) : (d0 - dL);
+    float ddy = (abs(dU - d0) < abs(d0 - dD)) ? (dU - d0) : (d0 - dD);
+
+    float3 Px = float3(2.0 * texel.x * sx * d0 + ndc.x * sx * ddx, ndc.y * sy * ddx, ddx);
+    float3 Py = float3(ndc.x * sx * ddy, 2.0 * texel.y * sy * d0 + ndc.y * sy * ddy, ddy);
+
+    float3 N = normalize(cross(Px, Py));
+    if (N.z > 0.0)
+        N = -N;
+
+    float3 I = normalize(P0);
+    float NdotV = saturate(dot(N, -I));
+
+    // World-up floor/puddle/wet-surface detection
+    float upAlign = dot(N, g_WorldUpView.xyz);
+    float floorMask = saturate((upAlign - 0.56) * 3.0);
+
+    // Smoothness cue from local color gradient (smooth metal/wet tiles reflect more)
+    float3 cN = tex2D(ColorTex, uv + float2(0.0, -texel.y)).rgb;
+    float3 cE = tex2D(ColorTex, uv + float2(texel.x, 0.0)).rgb;
+    float localVar = dot(abs(baseCol - cN) + abs(baseCol - cE), float3(0.33, 0.33, 0.33));
+    float smoothSurface = saturate(1.0 - localVar * 4.2);
+
+    float f1 = 1.0 - NdotV;
+    float fresnel = f1 * f1;
+    fresnel = fresnel * fresnel;
+    float surfaceReflect = max(floorMask * g_Params1.z, smoothSurface * g_Params1.w * fresnel);
+    float distFade = saturate((d0 - 0.032) * 28.0) * saturate((0.95 - d0) * 6.5);
+    float reflWeight = saturate(surfaceReflect * lerp(g_Params0.w, 1.0, fresnel) * g_Params0.x) * distFade;
+
+    if (reflWeight <= 0.015)
+    {
+        return float4(baseCol, d0);
+    }
+
+    // Reflection ray in view space
+    float3 R = reflect(I, N);
+    if (R.z < -0.35)
+    {
+        return float4(baseCol, d0);
+    }
+
+    float rayLen = max(0.06, d0 * g_Params0.y);
+    float maxSafe = (R.z < -0.001) ? min(rayLen, (0.02 - P0.z) / R.z) : rayLen;
+    float3 P1 = P0 + R * max(maxSafe, 0.02);
+
+    float invZ1 = 1.0 / max(P1.z, 0.0005);
+    float2 uv1 = float2((P1.x * invZ1 / sx) * 0.5 + 0.5, 0.5 - (P1.y * invZ1 / sy) * 0.5);
+
+    float2 deltaUV = uv1 - uv;
+    float uvLen = length(deltaUV);
+    if (uvLen < texel.y * 2.0)
+    {
+        return float4(baseCol, d0);
+    }
+
+    float maxUV = clamp(g_Params0.y, 0.15, 0.55);
+    float scale = min(1.0, maxUV / uvLen);
+    deltaUV *= scale;
+    float deltaD = (P1.z - P0.z) * scale;
+
+    float2 px = uv / max(texel, float2(0.0001, 0.0001));
+    float jitter = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
+
+    float2 stepUV = deltaUV * 0.2;
+    float stepD = deltaD * 0.2;
+    float thickness = max(g_Params0.z, 0.02) + d0 * 0.055;
+
+    float2 curUV = uv + stepUV * (0.35 + jitter * 0.85);
+    float curD = d0 + stepD * (0.35 + jitter * 0.85);
+
+    float hit = 0.0;
+    float2 hitUV = uv;
+    float hitT = 1.0;
+
+    // 5-step branchless screen-space raymarch
+    for (int s = 0; s < 5; ++s)
+    {
+        float2 suv = saturate(curUV);
+        float inBounds = (curUV.x > 0.002 && curUV.x < 0.998 && curUV.y > 0.002 && curUV.y < 0.998) ? 1.0 : 0.0;
+        float sampleD = tex2D(DepthTex, suv).a;
+        float diff = curD - sampleD;
+        float isHit = (hit < 0.5 && inBounds > 0.5 && diff > 0.003 && diff < thickness && sampleD > 0.03) ? 1.0 : 0.0;
+        hitUV = lerp(hitUV, suv, isHit);
+        hitT = lerp(hitT, (float(s) + 1.0) * 0.2, isHit);
+        hit = max(hit, isHit);
+
+        curUV += stepUV;
+        curD += stepD;
+    }
+
+    if (hit > 0.5)
+    {
+        float3 reflCol = tex2D(ColorTex, hitUV).rgb;
+        float2 edgeDist = min(hitUV, 1.0 - hitUV);
+        float edgeFade = saturate(min(edgeDist.x, edgeDist.y) * 9.0);
+        float marchFade = saturate(1.15 - hitT * 0.65);
+
+        float finalBlend = clamp(reflWeight * edgeFade * marchFade * 0.55, 0.0, 0.48);
+        baseCol = lerp(baseCol, reflCol, finalBlend);
+    }
+
+    return float4(baseCol, d0);
+}

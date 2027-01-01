@@ -29,6 +29,10 @@
 #include "cam_thirdperson.h"
 #include "inputsystem/iinputsystem.h"
 #include "touch.h"
+#if defined( USE_SDL ) && defined( ANDROID )
+#include <SDL3/SDL_init.h>
+#include <SDL3/SDL_sensor.h>
+#endif
 
 // up / down
 #define	PITCH	0
@@ -52,6 +56,81 @@ ConVar touch_enable_accel( "touch_enable_accel", "0", FCVAR_ARCHIVE );
 ConVar touch_accel( "touch_accel", "1.f", FCVAR_ARCHIVE );
 ConVar touch_reverse( "touch_reverse", "0", FCVAR_ARCHIVE );
 ConVar touch_sensitivity( "touch_sensitivity", "3.0", FCVAR_ARCHIVE, "touch look sensitivity" );
+
+ConVar gyro_enable( "gyro_enable", "0", FCVAR_ARCHIVE, "Enable mobile gyroscope aim assist (Android SDL3 sensor)." );
+ConVar gyro_sensitivity( "gyro_sensitivity", "1.2", FCVAR_ARCHIVE, "Gyroscope aim sensitivity scale." );
+ConVar gyro_deadzone( "gyro_deadzone", "0.025", FCVAR_ARCHIVE, "Gyroscope angular velocity deadzone (rad/s)." );
+ConVar gyro_invert_x( "gyro_invert_x", "0", FCVAR_ARCHIVE, "Invert gyroscope horizontal yaw." );
+ConVar gyro_invert_y( "gyro_invert_y", "0", FCVAR_ARCHIVE, "Invert gyroscope vertical pitch." );
+ConVar gyro_swap_xy( "gyro_swap_xy", "0", FCVAR_ARCHIVE, "Swap gyroscope X/Y axes for alternate landscape orientation." );
+
+#if defined( USE_SDL ) && defined( ANDROID )
+static SDL_Sensor *s_pGyroSensor = NULL;
+static bool s_bGyroInitAttempted = false;
+
+static void UpdateAndroidGyroDelta( float &dx, float &dy )
+{
+	if ( !gyro_enable.GetBool() )
+	{
+		if ( s_pGyroSensor )
+		{
+			SDL_CloseSensor( s_pGyroSensor );
+			s_pGyroSensor = NULL;
+		}
+		s_bGyroInitAttempted = false;
+		return;
+	}
+
+	if ( !s_pGyroSensor && !s_bGyroInitAttempted )
+	{
+		s_bGyroInitAttempted = true;
+		if ( SDL_InitSubSystem( SDL_INIT_SENSOR ) )
+		{
+			int nCount = 0;
+			SDL_SensorID *pIDs = SDL_GetSensors( &nCount );
+			if ( pIDs )
+			{
+				for ( int i = 0; i < nCount; ++i )
+				{
+					if ( SDL_GetSensorTypeForID( pIDs[i] ) == SDL_SENSOR_GYRO )
+					{
+						s_pGyroSensor = SDL_OpenSensor( pIDs[i] );
+						break;
+					}
+				}
+				SDL_free( pIDs );
+			}
+		}
+	}
+
+	if ( !s_pGyroSensor )
+		return;
+
+	SDL_UpdateSensors();
+	float data[3] = { 0.0f, 0.0f, 0.0f };
+	if ( !SDL_GetSensorData( s_pGyroSensor, data, 3 ) )
+		return;
+
+	float flDt = clamp( gpGlobals->frametime, 0.0f, 0.05f );
+	if ( flDt <= 0.0f )
+		return;
+
+	// Landscape orientation default: data[0]=yaw turn, data[1]=pitch tilt (rad/s)
+	float gx = gyro_swap_xy.GetBool() ? data[1] : data[0];
+	float gy = gyro_swap_xy.GetBool() ? data[0] : data[1];
+
+	float dz = clamp( gyro_deadzone.GetFloat(), 0.0f, 0.5f );
+	if ( fabsf( gx ) < dz ) gx = 0.0f;
+	if ( fabsf( gy ) < dz ) gy = 0.0f;
+
+	float flScale = RAD2DEG( flDt ) * clamp( gyro_sensitivity.GetFloat(), 0.1f, 8.0f ) * gHUD.GetFOVSensitivityAdjust();
+	float sx = gyro_invert_x.GetBool() ? -1.0f : 1.0f;
+	float sy = gyro_invert_y.GetBool() ? -1.0f : 1.0f;
+
+	dx += -gx * flScale * sx;
+	dy += -gy * flScale * sy;
+}
+#endif
 
 void CInput::TouchScale( float &dx, float &dy )
 {
@@ -101,6 +180,10 @@ void CInput::TouchMove( CUserCmd *cmd )
 	gTouch.GetTouchDelta( yaw, pitch, &dx, &dy );
 
 	TouchScale( dx, dy );
+
+#if defined( USE_SDL ) && defined( ANDROID )
+	UpdateAndroidGyroDelta( dx, dy );
+#endif
 
 	// Let the client mode at the mouse input before it's used
 	g_pClientMode->OverrideMouseInput( &dx, &dy );

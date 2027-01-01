@@ -2216,7 +2216,9 @@ static ConVar mat_postprocess_y( "mat_postprocess_y", "1" );
 
 extern bool GetClientSunPostFXInfo( Vector &vOutToSunDir, Vector &vOutSunColor, float &flOutSunStrength );
 
-static ConVar r_postfx_modern( "r_postfx_modern", "1", FCVAR_ARCHIVE, "Enable Modern PostFX pipeline (SSAO + Atmosphere + GodRays + Bloom + ACES + FXAA + CAS)." );
+static ConVar r_postfx_modern( "r_postfx_modern", "1", FCVAR_ARCHIVE, "Enable Modern PostFX pipeline (SSR + SSAO + Atmosphere + GodRays + Bloom + ACES + FXAA + CAS)." );
+static ConVar r_postfx_ssr( "r_postfx_ssr", "0.45", FCVAR_ARCHIVE, "Modern PostFX Screen-Space Reflections strength (0.0 - 1.5)." );
+static ConVar r_postfx_ssr_maxdist( "r_postfx_ssr_maxdist", "0.38", FCVAR_ARCHIVE, "Modern PostFX SSR max screen-space raymarch length (0.15 - 0.55)." );
 static ConVar r_postfx_ssao( "r_postfx_ssao", "0.70", FCVAR_ARCHIVE, "Modern PostFX SSAO strength (0.0 - 1.5)." );
 static ConVar r_postfx_ssao_radius( "r_postfx_ssao_radius", "0.018", FCVAR_ARCHIVE, "Modern PostFX SSAO sampling radius." );
 static ConVar r_postfx_atmo( "r_postfx_atmo", "0.60", FCVAR_ARCHIVE, "Modern PostFX Atmospheric Scattering / Aerial Perspective strength (0.0 - 1.5)." );
@@ -2244,6 +2246,34 @@ static IMaterial *GetOrCreateModernPostFXMaterial( bool bUseFB1ForColor )
 	const char *pName = bUseFB1ForColor ? "__modern_postfx_fb1" : "__modern_postfx_fb0";
 	KeyValues *pKV = new KeyValues( "screenspace_general" );
 	pKV->SetString( "$pixshader", "modern_postfx_ps30" );
+	pKV->SetString( "$basetexture", bUseFB1ForColor ? "_rt_FullFrameFB1" : "_rt_FullFrameFB" );
+	pKV->SetString( "$texture1", "_rt_FullFrameFB" );
+	pKV->SetInt( "$linearread_basetexture", 1 );
+	pKV->SetInt( "$linearread_texture1", 1 );
+	pKV->SetInt( "$linearwrite", 1 );
+	pKV->SetInt( "$copyalpha", 1 );
+	pKV->SetInt( "$ignorez", 1 );
+
+	IMaterial *pMat = materials->CreateMaterial( pName, pKV );
+	if ( pMat )
+	{
+		matRef.Init( pMat );
+	}
+	return pMat;
+}
+
+static IMaterial *GetOrCreateModernSSRMaterial( bool bUseFB1ForColor )
+{
+	static CMaterialReference s_MatSSRFB0;
+	static CMaterialReference s_MatSSRFB1;
+
+	CMaterialReference &matRef = bUseFB1ForColor ? s_MatSSRFB1 : s_MatSSRFB0;
+	if ( matRef.IsValid() )
+		return matRef;
+
+	const char *pName = bUseFB1ForColor ? "__modern_ssr_fb1" : "__modern_ssr_fb0";
+	KeyValues *pKV = new KeyValues( "screenspace_general" );
+	pKV->SetString( "$pixshader", "modern_ssr_ps30" );
 	pKV->SetString( "$basetexture", bUseFB1ForColor ? "_rt_FullFrameFB1" : "_rt_FullFrameFB" );
 	pKV->SetString( "$texture1", "_rt_FullFrameFB" );
 	pKV->SetInt( "$linearread_basetexture", 1 );
@@ -2300,6 +2330,7 @@ static void DoModernPostFX( IMatRenderContext *pRenderContext, int x, int y, int
 	if ( w <= 0 || h <= 0 )
 		return;
 
+	float flSSR    = clamp( r_postfx_ssr.GetFloat(), 0.0f, 1.5f );
 	float flSSAO   = clamp( r_postfx_ssao.GetFloat(), 0.0f, 1.5f );
 	float flACES   = clamp( r_postfx_aces.GetFloat(), 0.0f, 1.0f );
 	float flAtmoCfg = clamp( r_postfx_atmo.GetFloat(), 0.0f, 1.5f );
@@ -2311,14 +2342,87 @@ static void DoModernPostFX( IMatRenderContext *pRenderContext, int x, int y, int
 	float flBloom  = clamp( r_postfx_bloom.GetFloat(), 0.0f, 1.5f );
 	float flCAS    = clamp( r_postfx_cas.GetFloat(), 0.0f, 1.0f );
 
+	bool bRunPass0 = ( nDebug == 0 ) && ( flSSR > 0.001f );
 	bool bRunPass1 = ( nDebug > 0 ) || ( flSSAO > 0.001f ) || ( flACES > 0.001f ) ||
 	                 ( flAtmoCfg > 0.001f ) || ( flGodrayCfg > 0.001f ) || ( flVig > 0.001f );
 	bool bRunPass2 = ( nDebug == 0 ) && ( ( flFXAA > 0.001f ) || ( flBloom > 0.001f ) || ( flCAS > 0.001f ) );
 
-	if ( !bRunPass1 && !bRunPass2 )
+	if ( !bRunPass0 && !bRunPass1 && !bRunPass2 )
 		return;
 
 	IClientRenderable *pWorldRenderable = GetClientWorldEntity() ? GetClientWorldEntity()->GetClientRenderable() : NULL;
+	float flAspect = (float)w / (float)Max( h, 1 );
+
+	// -------------------------------------------------------------------------
+	// Pass 0: Screen-Space Reflections (SSR) — preserves linear depth in alpha
+	// -------------------------------------------------------------------------
+	if ( bRunPass0 )
+	{
+		bool bUseFB1ForSSR = false;
+		if ( bDepthAlreadyInFB0 )
+		{
+			ITexture *pFB1 = materials->FindTexture( "_rt_FullFrameFB1", TEXTURE_GROUP_RENDER_TARGET, false );
+			if ( pFB1 && !pFB1->IsError() )
+			{
+				UpdateScreenEffectTexture( 1, x, y, w, h, false );
+				bUseFB1ForSSR = true;
+			}
+			else
+			{
+				UpdateScreenEffectTexture( 0, x, y, w, h, true );
+			}
+		}
+		else
+		{
+			UpdateScreenEffectTexture( 0, x, y, w, h, true );
+			bDepthAlreadyInFB0 = true;
+		}
+
+		IMaterial *pMatSSR = GetOrCreateModernSSRMaterial( bUseFB1ForSSR );
+		ITexture *pSSRColorTex = materials->FindTexture( bUseFB1ForSSR ? "_rt_FullFrameFB1" : "_rt_FullFrameFB", TEXTURE_GROUP_RENDER_TARGET );
+		if ( pMatSSR && !pMatSSR->IsErrorMaterial() && pSSRColorTex && !pSSRColorTex->IsError() )
+		{
+			// Source horizontal FOV is relative to 4:3; derive vertical tanHalfFov accurately
+			float flFovX43 = 75.0f;
+			if ( C_BasePlayer *pPlr = C_BasePlayer::GetLocalPlayer() )
+			{
+				flFovX43 = clamp( pPlr->GetFOV(), 20.0f, 120.0f );
+			}
+			float flTanHalfFovY = tanf( DEG2RAD( flFovX43 * 0.5f ) ) * 0.75f;
+
+			// Transform world-up (0,0,1) into view space (+X=right, +Y=up, +Z=forward)
+			Vector vWorldUpView( MainViewRight().z, MainViewUp().z, MainViewForward().z );
+			if ( vWorldUpView.LengthSqr() > 0.0001f )
+				VectorNormalize( vWorldUpView );
+			else
+				vWorldUpView.Init( 0.0f, 1.0f, 0.0f );
+
+			SetMatFloatParam( pMatSSR, "$c0_x", flSSR );
+			SetMatFloatParam( pMatSSR, "$c0_y", clamp( r_postfx_ssr_maxdist.GetFloat(), 0.15f, 0.55f ) );
+			SetMatFloatParam( pMatSSR, "$c0_z", 0.024f );
+			SetMatFloatParam( pMatSSR, "$c0_w", 0.22f );
+
+			SetMatFloatParam( pMatSSR, "$c1_x", flAspect );
+			SetMatFloatParam( pMatSSR, "$c1_y", flTanHalfFovY );
+			SetMatFloatParam( pMatSSR, "$c1_z", 0.74f );
+			SetMatFloatParam( pMatSSR, "$c1_w", 0.26f );
+
+			SetMatFloatParam( pMatSSR, "$c2_x", vWorldUpView.x );
+			SetMatFloatParam( pMatSSR, "$c2_y", vWorldUpView.y );
+			SetMatFloatParam( pMatSSR, "$c2_z", vWorldUpView.z );
+			SetMatFloatParam( pMatSSR, "$c2_w", 1.0f );
+
+			int nTexW = pSSRColorTex->GetActualWidth();
+			int nTexH = pSSRColorTex->GetActualHeight();
+
+			pRenderContext->DrawScreenSpaceRectangle(
+				pMatSSR,
+				x, y, w, h,
+				0.0f, 0.0f, (float)( nTexW - 1 ), (float)( nTexH - 1 ),
+				nTexW, nTexH,
+				pWorldRenderable );
+		}
+	}
 
 	// -------------------------------------------------------------------------
 	// Pass 1: Depth-Aware SSAO + Atmospheric Scattering + Sun Shafts + ACES
@@ -2383,8 +2487,6 @@ static void DoModernPostFX( IMatRenderContext *pRenderContext, int x, int y, int
 					}
 				}
 			}
-
-			float flAspect = (float)w / (float)Max( h, 1 );
 
 			SetMatFloatParam( pMat, "$c0_x", flSSAO );
 			SetMatFloatParam( pMat, "$c0_y", clamp( r_postfx_ssao_radius.GetFloat(), 0.004f, 0.05f ) );
