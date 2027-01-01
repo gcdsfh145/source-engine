@@ -1466,8 +1466,14 @@ static ConVar mat_autopbr_enable( "mat_autopbr_enable", "1", FCVAR_ARCHIVE,
 	"Automatically upgrade stock LightmappedGeneric/VertexLitGeneric materials to PBR.", AutoPBRChangeCallback );
 static ConVar mat_autopbr_gen_normals( "mat_autopbr_gen_normals", "1", FCVAR_ARCHIVE,
 	"Generate procedural tangent-space normal maps for Auto-PBR materials lacking $bumpmap.", AutoPBRChangeCallback );
-static ConVar mat_autopbr_normal_strength( "mat_autopbr_normal_strength", "1.6", FCVAR_ARCHIVE,
-	"Strength of auto-generated Sobel normal maps (0.2 - 5.0)." );
+static ConVar mat_autopbr_normal_strength( "mat_autopbr_normal_strength", "1.15", FCVAR_ARCHIVE,
+	"Strength of auto-generated Sobel normal maps (0.2 - 5.0).", AutoPBRChangeCallback );
+static ConVar mat_autopbr_roughness_min( "mat_autopbr_roughness_min", "0.42", FCVAR_ARCHIVE,
+	"Minimum roughness floor for Auto-PBR surfaces to prevent oily/wet highlights (0.15 - 0.90).", AutoPBRChangeCallback );
+static ConVar mat_autopbr_roughness_scale( "mat_autopbr_roughness_scale", "1.0", FCVAR_ARCHIVE,
+	"Global roughness multiplier for Auto-PBR surfaces (0.6 - 1.5; higher = more matte).", AutoPBRChangeCallback );
+static ConVar mat_autopbr_metal_scale( "mat_autopbr_metal_scale", "0.75", FCVAR_ARCHIVE,
+	"Global metallic multiplier for Auto-PBR surfaces (0.0 - 1.2).", AutoPBRChangeCallback );
 static ConVar mat_autopbr_parallax( "mat_autopbr_parallax", "0", FCVAR_ARCHIVE,
 	"Enable Parallax Occlusion Mapping on auto-generated world PBR normal maps (SM3.0).", AutoPBRChangeCallback );
 
@@ -1685,6 +1691,7 @@ public:
 		}
 		else
 		{
+			float flMinRough = clamp( mat_autopbr_roughness_min.GetFloat(), 0.15f, 0.90f );
 			float flSafeAvg = Max( flAvgLuma, 0.12f );
 			for ( int y = 0; y < dstH; ++y )
 			{
@@ -1699,27 +1706,28 @@ public:
 					if ( m_bUseAlphaMask )
 					{
 						float flGloss = pRGBA[idx * 4 + 3] * ( 1.0f / 255.0f );
-						flRough = clamp( 0.88f - flGloss * 0.70f, 0.14f, 0.94f );
-						if ( m_flBaseMetal > 0.2f )
+						float flTargetRough = Max( m_flBaseRough, flMinRough );
+						flRough = clamp( 0.94f - flGloss * ( 0.94f - flTargetRough ), flMinRough, 0.96f );
+						if ( m_flBaseMetal > 0.15f )
 						{
-							flMetal = clamp( 0.15f + flGloss * ( m_flBaseMetal - 0.15f ), 0.0f, 0.95f );
+							flMetal = clamp( m_flBaseMetal * ( 0.20f + 0.80f * flGloss ), 0.0f, 0.90f );
 						}
 					}
 					else
 					{
 						float flDelta = L - flAvgLuma;
-						flRough = clamp( m_flBaseRough - flDelta * 0.22f, 0.14f, 0.95f );
-						if ( m_flBaseMetal > 0.3f && L < flSafeAvg * 0.65f )
+						flRough = clamp( m_flBaseRough - flDelta * 0.10f, flMinRough, 0.96f );
+						if ( m_flBaseMetal > 0.25f && L < flSafeAvg * 0.65f )
 						{
-							flMetal = m_flBaseMetal * 0.65f;
+							flMetal = m_flBaseMetal * 0.60f;
 						}
 					}
 
-					float flAO = clamp( 0.65f + 0.35f * ( L / flSafeAvg ), 0.55f, 1.0f );
+					float flAO = clamp( 0.72f + 0.28f * ( L / flSafeAvg ), 0.60f, 1.0f );
 
 					unsigned char outR = (unsigned char)clamp( (int)( flMetal * 255.0f + 0.5f ), 0, 255 );
-					unsigned char outG = (unsigned char)clamp( (int)( flRough * 255.0f + 0.5f ), 20, 245 );
-					unsigned char outB = (unsigned char)clamp( (int)( flAO * 255.0f + 0.5f ), 128, 255 );
+					unsigned char outG = (unsigned char)clamp( (int)( flRough * 255.0f + 0.5f ), 38, 248 );
+					unsigned char outB = (unsigned char)clamp( (int)( flAO * 255.0f + 0.5f ), 140, 255 );
 					writer.WritePixel( outR, outG, outB, 255 );
 				}
 			}
@@ -1747,7 +1755,7 @@ static void EnsureDefaultPBRFallbackTextures()
 	{
 		TextureManager()->CreateProceduralTexture( "dev/pbr_mraotexture", TEXTURE_GROUP_OTHER,
 			4, 4, 1, IMAGE_FORMAT_RGBA8888, TEXTUREFLAGS_NOMIP,
-			new CAutoPBRSolidRegenerator( 0, 170, 255, 255 ) );
+			new CAutoPBRSolidRegenerator( 0, 212, 255, 255 ) );
 	}
 	if ( !TextureManager()->IsTextureLoaded( "dev/flat_normal" ) &&
 		 ( !g_pFullFileSystem || !g_pFullFileSystem->FileExists( "materials/dev/flat_normal.vtf", "GAME" ) ) )
@@ -1763,75 +1771,111 @@ static bool HasPrefixNoCase( const char *pszStr, const char *pszPrefix )
 	return V_strnicmp( pszStr, pszPrefix, V_strlen( pszPrefix ) ) == 0;
 }
 
+static float ParseEnvmapTintAvg( KeyValues &kv )
+{
+	const char *pTint = kv.GetString( "$envmaptint", "" );
+	if ( !pTint || !pTint[0] )
+		return -1.0f;
+
+	float r = 1.0f, g = 1.0f, b = 1.0f;
+	const char *p = pTint;
+	while ( *p == ' ' || *p == '\t' || *p == '[' || *p == '{' )
+		++p;
+	int n = sscanf( p, "%f %f %f", &r, &g, &b );
+	if ( n == 1 )
+		return clamp( r, 0.0f, 1.0f );
+	if ( n >= 3 )
+		return clamp( ( r + g + b ) * ( 1.0f / 3.0f ), 0.0f, 1.0f );
+	return -1.0f;
+}
+
 static void ClassifyAutoPBRSurface( const char *pMatName, const char *pSurfProp, KeyValues &kv, float &flMetal, float &flRough, bool &bUseAlphaMask )
 {
 	flMetal = 0.0f;
-	flRough = 0.72f;
+	flRough = 0.84f;
 	bUseAlphaMask = ( kv.GetInt( "$basealphaenvmapmask", 0 ) != 0 );
 
 	const char *pHint = ( pSurfProp && pSurfProp[0] ) ? pSurfProp : "";
-
-	bool bIsMetal =
-		V_stristr( pHint, "metal" ) || V_stristr( pHint, "weapon" ) || V_stristr( pHint, "canister" ) ||
-		V_stristr( pHint, "chain" ) || V_stristr( pHint, "computer" ) || V_stristr( pHint, "combine" ) ||
-		V_stristr( pMatName, "metal" ) || V_stristr( pMatName, "steel" ) || V_stristr( pMatName, "iron" ) ||
-		V_stristr( pMatName, "chrome" ) || V_stristr( pMatName, "citadel" ) || V_stristr( pMatName, "combine" ) ||
-		V_stristr( pMatName, "weapons/" ) || V_stristr( pMatName, "strider" ) || V_stristr( pMatName, "gunship" ) ||
-		V_stristr( pMatName, "apc" ) || V_stristr( pMatName, "jeep" ) || V_stristr( pMatName, "airboat" ) ||
-		V_stristr( pMatName, "pipe" ) || V_stristr( pMatName, "vent" ) || V_stristr( pMatName, "barrel" );
-
-	bool bIsGlossy =
-		V_stristr( pHint, "glass" ) || V_stristr( pHint, "tile" ) || V_stristr( pHint, "porcelain" ) ||
-		V_stristr( pHint, "plastic" ) || V_stristr( pHint, "rubber" ) || V_stristr( pHint, "ice" ) ||
-		V_stristr( pMatName, "tile" ) || V_stristr( pMatName, "glass" ) || V_stristr( pMatName, "marble" ) ||
-		V_stristr( pMatName, "plastic" ) || V_stristr( pMatName, "ceramic" ) || V_stristr( pMatName, "wet" );
-
-	bool bIsWood =
-		V_stristr( pHint, "wood" ) || V_stristr( pMatName, "wood" ) || V_stristr( pMatName, "plank" ) ||
-		V_stristr( pMatName, "crate" );
 
 	bool bIsStone =
 		V_stristr( pHint, "concrete" ) || V_stristr( pHint, "brick" ) || V_stristr( pHint, "rock" ) ||
 		V_stristr( pHint, "plaster" ) || V_stristr( pHint, "dirt" ) || V_stristr( pHint, "sand" ) ||
 		V_stristr( pHint, "mud" ) || V_stristr( pHint, "gravel" ) || V_stristr( pHint, "grass" ) ||
+		V_stristr( pHint, "snow" ) || V_stristr( pHint, "foliage" ) || V_stristr( pHint, "carpet" ) ||
+		V_stristr( pHint, "cloth" ) || V_stristr( pHint, "cardboard" ) || V_stristr( pHint, "paper" ) ||
 		V_stristr( pMatName, "concrete" ) || V_stristr( pMatName, "brick" ) || V_stristr( pMatName, "plaster" ) ||
 		V_stristr( pMatName, "stone" ) || V_stristr( pMatName, "rock" ) || V_stristr( pMatName, "asphalt" ) ||
-		V_stristr( pMatName, "road" ) || V_stristr( pMatName, "dirt" ) || V_stristr( pMatName, "cliff" );
+		V_stristr( pMatName, "road" ) || V_stristr( pMatName, "dirt" ) || V_stristr( pMatName, "cliff" ) ||
+		V_stristr( pMatName, "sand" ) || V_stristr( pMatName, "grass" ) || V_stristr( pMatName, "nature/" ) ||
+		V_stristr( pMatName, "rubble" ) || V_stristr( pMatName, "stucco" ) || V_stristr( pMatName, "carpet" );
 
-	if ( bIsMetal )
+	bool bIsWood =
+		V_stristr( pHint, "wood" ) || V_stristr( pMatName, "wood" ) || V_stristr( pMatName, "plank" ) ||
+		V_stristr( pMatName, "crate" );
+
+	bool bIsCleanMetal =
+		V_stristr( pMatName, "weapons/" ) || V_stristr( pMatName, "chrome" ) ||
+		V_stristr( pMatName, "steel" ) || V_stristr( pMatName, "brass" ) || V_stristr( pMatName, "gold" );
+
+	bool bIsMetal = bIsCleanMetal ||
+		V_stristr( pHint, "metal" ) || V_stristr( pHint, "weapon" ) || V_stristr( pHint, "canister" ) ||
+		V_stristr( pHint, "chain" ) || V_stristr( pHint, "computer" ) ||
+		V_stristr( pMatName, "metal" ) || V_stristr( pMatName, "iron" ) ||
+		V_stristr( pMatName, "strider" ) || V_stristr( pMatName, "gunship" ) ||
+		V_stristr( pMatName, "apc" ) || V_stristr( pMatName, "jeep" ) || V_stristr( pMatName, "airboat" ) ||
+		V_stristr( pMatName, "pipe" ) || V_stristr( pMatName, "vent" ) || V_stristr( pMatName, "barrel" );
+
+	bool bIsGlossy =
+		V_stristr( pHint, "glass" ) || V_stristr( pHint, "tile" ) || V_stristr( pHint, "porcelain" ) ||
+		V_stristr( pHint, "plastic" ) || V_stristr( pHint, "ice" ) ||
+		V_stristr( pMatName, "tile" ) || V_stristr( pMatName, "glass" ) || V_stristr( pMatName, "marble" ) ||
+		V_stristr( pMatName, "ceramic" ) || V_stristr( pMatName, "wet" );
+
+	// Prioritize dry matte categories first so concrete/wood walls in combine/citadel paths don't turn metallic.
+	if ( bIsStone )
 	{
-		bool bRusty = ( V_stristr( pMatName, "rust" ) != NULL ) || ( V_stristr( pMatName, "grime" ) != NULL );
-		flMetal = bRusty ? 0.45f : 0.78f;
-		flRough = bRusty ? 0.60f : 0.34f;
-	}
-	else if ( bIsGlossy )
-	{
-		flMetal = 0.04f;
-		flRough = 0.24f;
+		flMetal = 0.0f;
+		flRough = 0.88f;
 	}
 	else if ( bIsWood )
 	{
 		flMetal = 0.0f;
-		flRough = 0.66f;
-	}
-	else if ( bIsStone )
-	{
-		flMetal = 0.0f;
 		flRough = 0.80f;
 	}
-
-	// Respect legacy specular cues ($envmap / $phong / $envmapmask).
-	bool bHasLegacySpec =
-		( kv.FindKey( "$envmap" ) != NULL ) ||
-		( kv.GetInt( "$phong", 0 ) != 0 ) ||
-		( kv.FindKey( "$envmapmask" ) != NULL ) ||
-		( kv.GetInt( "$normalmapalphaenvmapmask", 0 ) != 0 ) ||
-		bUseAlphaMask;
-
-	if ( bHasLegacySpec )
+	else if ( bIsCleanMetal )
 	{
-		flRough = Min( flRough, bIsMetal ? 0.28f : 0.40f );
+		flMetal = 0.78f;
+		flRough = 0.42f;
 	}
+	else if ( bIsMetal )
+	{
+		bool bRusty = ( V_stristr( pMatName, "rust" ) != NULL ) || ( V_stristr( pMatName, "grime" ) != NULL ) || ( V_stristr( pMatName, "dirty" ) != NULL );
+		flMetal = bRusty ? 0.25f : 0.52f;
+		flRough = bRusty ? 0.74f : 0.56f;
+	}
+	else if ( bIsGlossy )
+	{
+		flMetal = 0.0f;
+		flRough = 0.46f;
+	}
+
+	// Only reduce roughness for genuinely reflective legacy materials (respect $envmaptint!).
+	float flEnvTint = ParseEnvmapTintAvg( kv );
+	bool bHasPhong = ( kv.GetInt( "$phong", 0 ) != 0 );
+	bool bStrongEnv = ( kv.FindKey( "$envmap" ) != NULL ) && ( flEnvTint < 0.0f ? ( bIsMetal || bIsGlossy ) : ( flEnvTint >= 0.40f ) );
+
+	if ( bStrongEnv || bHasPhong )
+	{
+		float flFloor = ( bIsStone || bIsWood ) ? 0.72f : ( bIsMetal ? 0.42f : 0.48f );
+		flRough = Max( flFloor, flRough - 0.12f );
+	}
+
+	float flMinRough = clamp( mat_autopbr_roughness_min.GetFloat(), 0.15f, 0.90f );
+	float flRoughScale = clamp( mat_autopbr_roughness_scale.GetFloat(), 0.6f, 1.5f );
+	float flMetalScale = clamp( mat_autopbr_metal_scale.GetFloat(), 0.0f, 1.2f );
+
+	flMetal = clamp( flMetal * flMetalScale, 0.0f, 0.92f );
+	flRough = clamp( flRough * flRoughScale, flMinRough, 0.96f );
 }
 
 static bool TryApplyAutoPBR( const char *pMatName, char *pszShaderName, int nShaderNameSize, KeyValues &keyValues )
@@ -1908,13 +1952,14 @@ static bool TryApplyAutoPBR( const char *pMatName, char *pszShaderName, int nSha
 	bool bGeneratedNormal = false;
 	if ( ( !pExistingBump || !pExistingBump[0] ) && mat_autopbr_gen_normals.GetBool() && bCanReadBaseVTF )
 	{
+		int nStrengthBucket = (int)( clamp( mat_autopbr_normal_strength.GetFloat(), 0.2f, 5.0f ) * 10.0f + 0.5f );
 		char szNormName[MAX_PATH];
-		Q_snprintf( szNormName, sizeof( szNormName ), "__autopbr_norm/%s", szCleanBase );
+		Q_snprintf( szNormName, sizeof( szNormName ), "__autopbr_norm/%s_s%d", szCleanBase, nStrengthBucket );
 		if ( !TextureManager()->IsTextureLoaded( szNormName ) )
 		{
 			TextureManager()->CreateProceduralTexture( szNormName, TEXTURE_GROUP_WORLD,
 				nProcW, nProcH, 1, IMAGE_FORMAT_RGBA8888, TEXTUREFLAGS_NORMAL,
-				new CAutoPBRTextureRegenerator( szFullVTF, nSkipMips, true, 0.0f, 0.7f, false ) );
+				new CAutoPBRTextureRegenerator( szFullVTF, nSkipMips, true, 0.0f, 0.84f, false ) );
 		}
 		keyValues.SetString( "$bumpmap", szNormName );
 		bGeneratedNormal = true;
@@ -1922,7 +1967,7 @@ static bool TryApplyAutoPBR( const char *pMatName, char *pszShaderName, int nSha
 
 	// 2. Smart MRAO map (R=Metallic, G=Roughness, B=AO) derived from surfaceprop + material cues + albedo detail.
 	const char *pSurfProp = keyValues.GetString( "$surfaceprop", "" );
-	float flMetal = 0.0f, flRough = 0.72f;
+	float flMetal = 0.0f, flRough = 0.84f;
 	bool bUseAlphaMask = false;
 	ClassifyAutoPBRSurface( pMatName, pSurfProp, keyValues, flMetal, flRough, bUseAlphaMask );
 
@@ -1930,8 +1975,9 @@ static bool TryApplyAutoPBR( const char *pMatName, char *pszShaderName, int nSha
 	{
 		int nMetalBucket = (int)( flMetal * 20.0f + 0.5f );
 		int nRoughBucket = (int)( flRough * 20.0f + 0.5f );
+		int nMinRBucket  = (int)( clamp( mat_autopbr_roughness_min.GetFloat(), 0.15f, 0.90f ) * 20.0f + 0.5f );
 		char szMraoName[MAX_PATH];
-		Q_snprintf( szMraoName, sizeof( szMraoName ), "__autopbr_mrao/%s_%d_%d_%d", szCleanBase, nMetalBucket, nRoughBucket, bUseAlphaMask ? 1 : 0 );
+		Q_snprintf( szMraoName, sizeof( szMraoName ), "__autopbr_mrao/%s_%d_%d_%d_%d", szCleanBase, nMetalBucket, nRoughBucket, nMinRBucket, bUseAlphaMask ? 1 : 0 );
 		if ( !TextureManager()->IsTextureLoaded( szMraoName ) )
 		{
 			TextureManager()->CreateProceduralTexture( szMraoName, TEXTURE_GROUP_WORLD,
