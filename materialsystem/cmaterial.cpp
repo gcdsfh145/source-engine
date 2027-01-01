@@ -1476,6 +1476,8 @@ static ConVar mat_autopbr_metal_scale( "mat_autopbr_metal_scale", "1.0", FCVAR_A
 	"Global metallic multiplier for Auto-PBR surfaces (0.0 - 1.2).", AutoPBRChangeCallback );
 static ConVar mat_autopbr_parallax( "mat_autopbr_parallax", "0", FCVAR_ARCHIVE,
 	"Enable Parallax Occlusion Mapping on auto-generated world PBR normal maps (SM3.0).", AutoPBRChangeCallback );
+static ConVar mat_autopbr_extended( "mat_autopbr_extended", "0", FCVAR_ARCHIVE,
+	"Expand Auto-PBR to walls, floors, SSBump/proxied surfaces, and enhanced architectural PBR response.", AutoPBRChangeCallback );
 
 class CAutoPBRSolidRegenerator : public ITextureRegenerator
 {
@@ -1845,9 +1847,14 @@ static void ClassifyAutoPBRSurface( const char *pMatName, const char *pSurfProp,
 		V_stristr( pMatName, "car0" ) || V_stristr( pMatName, "van0" ) || V_stristr( pMatName, "truck" ) ||
 		( ( V_stristr( pMatName, "combine" ) || V_stristr( pMatName, "citadel" ) ) && !bPathStone && !bPathWood );
 
+	const bool bExtended = mat_autopbr_extended.GetBool();
+
 	bool bPathGlossy =
 		V_stristr( pMatName, "tile" ) || V_stristr( pMatName, "glass" ) || V_stristr( pMatName, "marble" ) ||
-		V_stristr( pMatName, "ceramic" ) || V_stristr( pMatName, "porcelain" ) || V_stristr( pMatName, "wet" );
+		V_stristr( pMatName, "ceramic" ) || V_stristr( pMatName, "porcelain" ) || V_stristr( pMatName, "wet" ) ||
+		( bExtended && ( V_stristr( pMatName, "linoleum" ) || V_stristr( pMatName, "vinyl" ) ||
+		                 V_stristr( pMatName, "plastic" ) || V_stristr( pMatName, "trim" ) ||
+		                 V_stristr( pMatName, "panel" ) || V_stristr( pMatName, "lab" ) ) );
 
 	bool bIsCleanMetal = bPathCleanMetal;
 	bool bIsMetal = bSurfMetal || ( !bSurfStone && !bSurfWood && bPathMetal );
@@ -1869,17 +1876,24 @@ static void ClassifyAutoPBRSurface( const char *pMatName, const char *pSurfProp,
 	else if ( bIsGlossy )
 	{
 		flMetal = 0.04f;
-		flRough = 0.32f;
+		flRough = bExtended ? 0.28f : 0.32f;
 	}
 	else if ( bIsWood )
 	{
 		flMetal = 0.0f;
-		flRough = 0.80f;
+		flRough = bExtended ? 0.54f : 0.80f;
 	}
 	else if ( bIsStone )
 	{
 		flMetal = 0.0f;
-		flRough = 0.88f;
+		flRough = bExtended ? 0.62f : 0.88f;
+	}
+	else if ( bExtended )
+	{
+		// Generic walls, floors, doors, ceilings, and props in Extended PBR mode:
+		// balanced dielectric roughness so directional light & flashlight catch relief cleanly without looking greasy.
+		flMetal = 0.02f;
+		flRough = 0.56f;
 	}
 
 	// Respect legacy specular cues ($envmaptint / $phong) without making dry stone/wood walls look oily.
@@ -1889,15 +1903,20 @@ static void ClassifyAutoPBRSurface( const char *pMatName, const char *pSurfProp,
 
 	if ( bStrongEnv || bHasPhong )
 	{
-		float flFloor = ( bIsStone || bIsWood ) ? 0.72f : ( bIsMetal ? 0.26f : 0.34f );
-		flRough = Max( flFloor, flRough - 0.08f );
+		float flFloor = ( bIsStone || bIsWood )
+			? ( bExtended ? 0.46f : 0.72f )
+			: ( bIsMetal ? 0.26f : 0.34f );
+		flRough = Max( flFloor, flRough - ( bExtended ? 0.10f : 0.08f ) );
 	}
 
 	float flMinRough = clamp( mat_autopbr_roughness_min.GetFloat(), 0.15f, 0.90f );
 	if ( bIsStone || bIsWood )
 	{
-		// Keep dry world masonry & wood matte even when global roughness_min is low for metals.
-		flMinRough = Max( flMinRough, bIsStone ? 0.72f : 0.66f );
+		// Keep dry world masonry & wood natural (matte by default, restrained satin relief in Extended mode).
+		float flArchFloor = bExtended
+			? ( bIsStone ? 0.48f : 0.44f )
+			: ( bIsStone ? 0.72f : 0.66f );
+		flMinRough = Max( flMinRough, flArchFloor );
 	}
 
 	float flRoughScale = clamp( mat_autopbr_roughness_scale.GetFloat(), 0.6f, 1.5f );
@@ -1943,22 +1962,47 @@ static bool TryApplyAutoPBR( const char *pMatName, char *pszShaderName, int nSha
 	if ( !pBaseTex || !pBaseTex[0] )
 		return false;
 
-	// Skip features unsupported by pbr_dx9 (translucency, decals, SSBump, terrain blend, proxies, selfillum).
+	const bool bExtended = mat_autopbr_extended.GetBool();
+	const bool bIsSSBump = ( keyValues.GetInt( "$ssbump", 0 ) != 0 );
+
+	// Skip features unsupported by pbr_dx9 (translucency, decals, terrain blend, selfillum).
 	if ( keyValues.GetInt( "$translucent", 0 ) != 0 ||
 		 keyValues.GetInt( "$additive", 0 ) != 0 ||
 		 keyValues.GetInt( "$decal", 0 ) != 0 ||
-		 keyValues.GetInt( "$ssbump", 0 ) != 0 ||
 		 keyValues.GetInt( "$selfillum", 0 ) != 0 ||
 		 keyValues.GetInt( "$vertexalpha", 0 ) != 0 ||
-		 keyValues.GetInt( "$vertexcolor", 0 ) != 0 ||
 		 keyValues.FindKey( "$basetexture2" ) != NULL ||
-		 keyValues.FindKey( "$refracttexture" ) != NULL ||
-		 keyValues.FindKey( "Proxies" ) != NULL )
+		 keyValues.FindKey( "$refracttexture" ) != NULL )
 	{
 		return false;
 	}
 
-	if ( keyValues.GetInt( "$nocull", 0 ) != 0 && keyValues.GetInt( "$alphatest", 0 ) == 0 )
+	if ( !bExtended )
+	{
+		if ( bIsSSBump ||
+			 keyValues.GetInt( "$vertexcolor", 0 ) != 0 ||
+			 keyValues.FindKey( "Proxies" ) != NULL )
+		{
+			return false;
+		}
+	}
+	else
+	{
+		// In Extended mode, still skip animated/scrolling proxy materials (screens, belts, water trims).
+		KeyValues *pProxies = keyValues.FindKey( "Proxies" );
+		if ( pProxies != NULL )
+		{
+			if ( pProxies->FindKey( "AnimatedTexture" ) != NULL ||
+				 pProxies->FindKey( "ToggleTexture" ) != NULL ||
+				 pProxies->FindKey( "TextureScroll" ) != NULL ||
+				 pProxies->FindKey( "AnimatedOffsetTexture" ) != NULL )
+			{
+				return false;
+			}
+		}
+	}
+
+	if ( !bExtended && keyValues.GetInt( "$nocull", 0 ) != 0 && keyValues.GetInt( "$alphatest", 0 ) == 0 )
 		return false;
 
 	if ( keyValues.FindKey( "$alpha" ) != NULL && keyValues.GetFloat( "$alpha", 1.0f ) < 0.99f )
@@ -1976,10 +2020,19 @@ static bool TryApplyAutoPBR( const char *pMatName, char *pszShaderName, int nSha
 	int nProcW = 0, nProcH = 0, nSkipMips = 0;
 	bool bCanReadBaseVTF = ProbeAutoPBRBaseVTF( szCleanBase, szFullVTF, sizeof( szFullVTF ), nProcW, nProcH, nSkipMips );
 
-	// 1. Normal map: keep original $bumpmap if present; otherwise generate Sobel normal map from $basetexture.
+	// 1. Normal map: keep original tangent-space $bumpmap if present; if SSBump (in Extended mode),
+	// drop the incompatible SSBump texture and generate a clean tangent-space Sobel normal map.
+	if ( bIsSSBump )
+	{
+		if ( KeyValues *pSS = keyValues.FindKey( "$ssbump" ) )
+			keyValues.RemoveSubKey( pSS );
+		if ( KeyValues *pOldBump = keyValues.FindKey( "$bumpmap" ) )
+			keyValues.RemoveSubKey( pOldBump );
+	}
+
 	const char *pExistingBump = keyValues.GetString( "$bumpmap", "" );
 	bool bGeneratedNormal = false;
-	if ( ( !pExistingBump || !pExistingBump[0] ) && mat_autopbr_gen_normals.GetBool() && bCanReadBaseVTF )
+	if ( ( !pExistingBump || !pExistingBump[0] ) && ( mat_autopbr_gen_normals.GetBool() || bIsSSBump ) && bCanReadBaseVTF )
 	{
 		int nStrengthBucket = (int)( clamp( mat_autopbr_normal_strength.GetFloat(), 0.2f, 5.0f ) * 10.0f + 0.5f );
 		char szNormName[MAX_PATH];

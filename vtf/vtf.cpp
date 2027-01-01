@@ -1071,9 +1071,14 @@ bool CVTFTexture::UnserializeEx( CUtlBuffer &buf, bool bHeaderOnly, int nForceFl
 		return false;
 	}
 	
-	// If the header says we should be doing a texture allocation of more than 32M, just tell the caller we failed.
-	const int cMaxImageSizeLog2 = Q_log2( 32 * 1024 * 1024 );
-	if ( ( Q_log2( header.width ) + Q_log2( header.height ) + Q_log2( header.depth ) + Q_log2( header.numFrames ) > cMaxImageSizeLog2 ) || ( header.numResources > MAX_RSRC_DICTIONARY_ENTRIES ) )
+	// Modernized limit: allow 4K/8K/16K HD textures, multi-frame VTFs and 4K cubemaps
+	// (matching DXVK MaxTextureDimension = 16384), while still guarding against
+	// corrupt headers requesting absurd allocations.
+	const int cMaxSingleDim = 16384;
+	const int cMaxImageSizeLog2 = Q_log2( 256 * 1024 * 1024 );
+	if ( header.width > cMaxSingleDim || header.height > cMaxSingleDim ||
+		 ( Q_log2( header.width ) + Q_log2( header.height ) + Q_log2( header.depth ) + Q_log2( header.numFrames ) > cMaxImageSizeLog2 ) ||
+		 ( header.numResources > MAX_RSRC_DICTIONARY_ENTRIES ) )
 	{
 		STAGING_ONLY_EXEC( DevWarning( "Asked for a large texture to be created (%d h x %d w x %d d x %d f). Nope.\n", header.width, header.height, header.depth, header.numFrames ) );
 		return false;

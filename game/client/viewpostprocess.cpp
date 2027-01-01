@@ -2216,9 +2216,11 @@ static ConVar mat_postprocess_y( "mat_postprocess_y", "1" );
 
 extern bool GetClientSunPostFXInfo( Vector &vOutToSunDir, Vector &vOutSunColor, float &flOutSunStrength );
 
-static ConVar r_postfx_modern( "r_postfx_modern", "1", FCVAR_ARCHIVE, "Enable Modern PostFX pipeline (SSR + SSAO + Atmosphere + GodRays + Bloom + ACES + FXAA + CAS)." );
+static ConVar r_postfx_modern( "r_postfx_modern", "1", FCVAR_ARCHIVE, "Enable Modern PostFX pipeline (SSR + Contact Shadows + SSAO + Atmosphere + GodRays + Bloom + ACES + FXAA + CAS)." );
 static ConVar r_postfx_ssr( "r_postfx_ssr", "0.45", FCVAR_ARCHIVE, "Modern PostFX Screen-Space Reflections strength (0.0 - 1.5)." );
 static ConVar r_postfx_ssr_maxdist( "r_postfx_ssr_maxdist", "0.38", FCVAR_ARCHIVE, "Modern PostFX SSR max screen-space raymarch length (0.15 - 0.55)." );
+static ConVar r_postfx_contact_shadows( "r_postfx_contact_shadows", "0.75", FCVAR_ARCHIVE, "Modern PostFX Screen-Space Contact Shadows strength (0.0 - 1.5)." );
+static ConVar r_postfx_contact_len( "r_postfx_contact_len", "0.032", FCVAR_ARCHIVE, "Modern PostFX Contact Shadows normalized ray length (0.012 - 0.08)." );
 static ConVar r_postfx_ssao( "r_postfx_ssao", "0.70", FCVAR_ARCHIVE, "Modern PostFX SSAO strength (0.0 - 1.5)." );
 static ConVar r_postfx_ssao_radius( "r_postfx_ssao_radius", "0.018", FCVAR_ARCHIVE, "Modern PostFX SSAO sampling radius." );
 static ConVar r_postfx_atmo( "r_postfx_atmo", "0.60", FCVAR_ARCHIVE, "Modern PostFX Atmospheric Scattering / Aerial Perspective strength (0.0 - 1.5)." );
@@ -2232,7 +2234,7 @@ static ConVar r_postfx_godrays( "r_postfx_godrays", "0.55", FCVAR_ARCHIVE, "Mode
 static ConVar r_postfx_vignette( "r_postfx_vignette", "0.12", FCVAR_ARCHIVE, "Modern PostFX subtle vignette strength (0.0 - 0.5)." );
 static ConVar r_postfx_exposure( "r_postfx_exposure", "1.12", FCVAR_ARCHIVE, "Modern PostFX ACES exposure boost (0.5 - 2.0)." );
 static ConVar r_postfx_saturation( "r_postfx_saturation", "1.06", FCVAR_ARCHIVE, "Modern PostFX color saturation (0.5 - 1.5)." );
-static ConVar r_postfx_debug( "r_postfx_debug", "0", FCVAR_NONE, "Modern PostFX debug view: 0=normal, 1=depth buffer, 2=SSAO mask." );
+static ConVar r_postfx_debug( "r_postfx_debug", "0", FCVAR_NONE, "Modern PostFX debug view: 0=normal, 1=depth buffer, 2=SSAO mask, 3=contact shadows." );
 
 static IMaterial *GetOrCreateModernPostFXMaterial( bool bUseFB1ForColor )
 {
@@ -2290,6 +2292,34 @@ static IMaterial *GetOrCreateModernSSRMaterial( bool bUseFB1ForColor )
 	return pMat;
 }
 
+static IMaterial *GetOrCreateModernContactShadowMaterial( bool bUseFB1ForColor )
+{
+	static CMaterialReference s_MatContactFB0;
+	static CMaterialReference s_MatContactFB1;
+
+	CMaterialReference &matRef = bUseFB1ForColor ? s_MatContactFB1 : s_MatContactFB0;
+	if ( matRef.IsValid() )
+		return matRef;
+
+	const char *pName = bUseFB1ForColor ? "__modern_contact_fb1" : "__modern_contact_fb0";
+	KeyValues *pKV = new KeyValues( "screenspace_general" );
+	pKV->SetString( "$pixshader", "modern_contact_shadow_ps30" );
+	pKV->SetString( "$basetexture", bUseFB1ForColor ? "_rt_FullFrameFB1" : "_rt_FullFrameFB" );
+	pKV->SetString( "$texture1", "_rt_FullFrameFB" );
+	pKV->SetInt( "$linearread_basetexture", 1 );
+	pKV->SetInt( "$linearread_texture1", 1 );
+	pKV->SetInt( "$linearwrite", 1 );
+	pKV->SetInt( "$copyalpha", 1 );
+	pKV->SetInt( "$ignorez", 1 );
+
+	IMaterial *pMat = materials->CreateMaterial( pName, pKV );
+	if ( pMat )
+	{
+		matRef.Init( pMat );
+	}
+	return pMat;
+}
+
 static IMaterial *GetOrCreateModernAABloomMaterial()
 {
 	static CMaterialReference s_MatAABloom;
@@ -2330,28 +2360,38 @@ static void DoModernPostFX( IMatRenderContext *pRenderContext, int x, int y, int
 	if ( w <= 0 || h <= 0 )
 		return;
 
-	float flSSR    = clamp( r_postfx_ssr.GetFloat(), 0.0f, 1.5f );
-	float flSSAO   = clamp( r_postfx_ssao.GetFloat(), 0.0f, 1.5f );
-	float flACES   = clamp( r_postfx_aces.GetFloat(), 0.0f, 1.0f );
+	float flSSR     = clamp( r_postfx_ssr.GetFloat(), 0.0f, 1.5f );
+	float flContact = clamp( r_postfx_contact_shadows.GetFloat(), 0.0f, 1.5f );
+	float flSSAO    = clamp( r_postfx_ssao.GetFloat(), 0.0f, 1.5f );
+	float flACES    = clamp( r_postfx_aces.GetFloat(), 0.0f, 1.0f );
 	float flAtmoCfg = clamp( r_postfx_atmo.GetFloat(), 0.0f, 1.5f );
 	float flGodrayCfg = clamp( r_postfx_godrays.GetFloat(), 0.0f, 1.5f );
-	float flVig    = clamp( r_postfx_vignette.GetFloat(), 0.0f, 0.5f );
-	int   nDebug   = r_postfx_debug.GetInt();
+	float flVig     = clamp( r_postfx_vignette.GetFloat(), 0.0f, 0.5f );
+	int   nDebug    = r_postfx_debug.GetInt();
 
-	float flFXAA   = clamp( r_postfx_fxaa.GetFloat(), 0.0f, 1.0f );
-	float flBloom  = clamp( r_postfx_bloom.GetFloat(), 0.0f, 1.5f );
-	float flCAS    = clamp( r_postfx_cas.GetFloat(), 0.0f, 1.0f );
+	float flFXAA    = clamp( r_postfx_fxaa.GetFloat(), 0.0f, 1.0f );
+	float flBloom   = clamp( r_postfx_bloom.GetFloat(), 0.0f, 1.5f );
+	float flCAS     = clamp( r_postfx_cas.GetFloat(), 0.0f, 1.0f );
 
-	bool bRunPass0 = ( nDebug == 0 ) && ( flSSR > 0.001f );
-	bool bRunPass1 = ( nDebug > 0 ) || ( flSSAO > 0.001f ) || ( flACES > 0.001f ) ||
-	                 ( flAtmoCfg > 0.001f ) || ( flGodrayCfg > 0.001f ) || ( flVig > 0.001f );
-	bool bRunPass2 = ( nDebug == 0 ) && ( ( flFXAA > 0.001f ) || ( flBloom > 0.001f ) || ( flCAS > 0.001f ) );
+	bool bRunPass0       = ( nDebug == 0 ) && ( flSSR > 0.001f );
+	bool bRunPassContact = ( nDebug == 3 ) || ( ( nDebug == 0 ) && ( flContact > 0.001f ) );
+	bool bRunPass1       = ( nDebug == 1 || nDebug == 2 ) || ( ( nDebug == 0 ) && ( ( flSSAO > 0.001f ) || ( flACES > 0.001f ) ||
+	                       ( flAtmoCfg > 0.001f ) || ( flGodrayCfg > 0.001f ) || ( flVig > 0.001f ) ) );
+	bool bRunPass2       = ( nDebug == 0 ) && ( ( flFXAA > 0.001f ) || ( flBloom > 0.001f ) || ( flCAS > 0.001f ) );
 
-	if ( !bRunPass0 && !bRunPass1 && !bRunPass2 )
+	if ( !bRunPass0 && !bRunPassContact && !bRunPass1 && !bRunPass2 )
 		return;
 
 	IClientRenderable *pWorldRenderable = GetClientWorldEntity() ? GetClientWorldEntity()->GetClientRenderable() : NULL;
 	float flAspect = (float)w / (float)Max( h, 1 );
+
+	// Source horizontal FOV is relative to 4:3; derive vertical tanHalfFov accurately
+	float flFovX43 = 75.0f;
+	if ( C_BasePlayer *pPlr = C_BasePlayer::GetLocalPlayer() )
+	{
+		flFovX43 = clamp( pPlr->GetFOV(), 20.0f, 120.0f );
+	}
+	float flTanHalfFovY = tanf( DEG2RAD( flFovX43 * 0.5f ) ) * 0.75f;
 
 	// -------------------------------------------------------------------------
 	// Pass 0: Screen-Space Reflections (SSR) — preserves linear depth in alpha
@@ -2382,14 +2422,6 @@ static void DoModernPostFX( IMatRenderContext *pRenderContext, int x, int y, int
 		ITexture *pSSRColorTex = materials->FindTexture( bUseFB1ForSSR ? "_rt_FullFrameFB1" : "_rt_FullFrameFB", TEXTURE_GROUP_RENDER_TARGET );
 		if ( pMatSSR && !pMatSSR->IsErrorMaterial() && pSSRColorTex && !pSSRColorTex->IsError() )
 		{
-			// Source horizontal FOV is relative to 4:3; derive vertical tanHalfFov accurately
-			float flFovX43 = 75.0f;
-			if ( C_BasePlayer *pPlr = C_BasePlayer::GetLocalPlayer() )
-			{
-				flFovX43 = clamp( pPlr->GetFOV(), 20.0f, 120.0f );
-			}
-			float flTanHalfFovY = tanf( DEG2RAD( flFovX43 * 0.5f ) ) * 0.75f;
-
 			// Transform world-up (0,0,1) into view space (+X=right, +Y=up, +Z=forward)
 			Vector vWorldUpView( MainViewRight().z, MainViewUp().z, MainViewForward().z );
 			if ( vWorldUpView.LengthSqr() > 0.0001f )
@@ -2417,6 +2449,90 @@ static void DoModernPostFX( IMatRenderContext *pRenderContext, int x, int y, int
 
 			pRenderContext->DrawScreenSpaceRectangle(
 				pMatSSR,
+				x, y, w, h,
+				0.0f, 0.0f, (float)( nTexW - 1 ), (float)( nTexH - 1 ),
+				nTexW, nTexH,
+				pWorldRenderable );
+		}
+	}
+
+	// -------------------------------------------------------------------------
+	// Pass 0.5: Screen-Space Contact Shadows — preserves linear depth in alpha
+	// -------------------------------------------------------------------------
+	if ( bRunPassContact )
+	{
+		bool bUseFB1ForContact = false;
+		if ( bDepthAlreadyInFB0 )
+		{
+			ITexture *pFB1 = materials->FindTexture( "_rt_FullFrameFB1", TEXTURE_GROUP_RENDER_TARGET, false );
+			if ( pFB1 && !pFB1->IsError() )
+			{
+				UpdateScreenEffectTexture( 1, x, y, w, h, false );
+				bUseFB1ForContact = true;
+			}
+			else
+			{
+				UpdateScreenEffectTexture( 0, x, y, w, h, true );
+			}
+		}
+		else
+		{
+			UpdateScreenEffectTexture( 0, x, y, w, h, true );
+			bDepthAlreadyInFB0 = true;
+		}
+
+		IMaterial *pMatContact = GetOrCreateModernContactShadowMaterial( bUseFB1ForContact );
+		ITexture *pContactColorTex = materials->FindTexture( bUseFB1ForContact ? "_rt_FullFrameFB1" : "_rt_FullFrameFB", TEXTURE_GROUP_RENDER_TARGET );
+		if ( pMatContact && !pMatContact->IsErrorMaterial() && pContactColorTex && !pContactColorTex->IsError() )
+		{
+			Vector vToLightWorld( 0.20f, 0.14f, 0.97f );
+			VectorNormalize( vToLightWorld );
+
+			float flSunStr = 0.0f;
+			float flEffectiveContact = flContact * 0.65f;
+			Vector vSunDir, vSunCol;
+			if ( GetClientSunPostFXInfo( vSunDir, vSunCol, flSunStr ) && vSunDir.LengthSqr() > 0.01f )
+			{
+				VectorNormalize( vSunDir );
+				// Outdoors: follow true map sun direction; indoors: blend smoothly to overhead key light
+				float flOutdoorBlend = clamp( flSunStr * 2.5f, 0.0f, 1.0f );
+				vToLightWorld = vToLightWorld * ( 1.0f - flOutdoorBlend ) + vSunDir * flOutdoorBlend;
+				if ( vToLightWorld.LengthSqr() > 0.0001f )
+					VectorNormalize( vToLightWorld );
+				flEffectiveContact = flContact * ( 0.65f + 0.35f * flOutdoorBlend );
+			}
+
+			// Transform toward-light direction into view space (+X=right, +Y=up, +Z=forward)
+			Vector vLightView(
+				DotProduct( vToLightWorld, MainViewRight() ),
+				DotProduct( vToLightWorld, MainViewUp() ),
+				DotProduct( vToLightWorld, MainViewForward() )
+			);
+			if ( vLightView.LengthSqr() > 0.0001f )
+				VectorNormalize( vLightView );
+			else
+				vLightView.Init( 0.0f, 1.0f, 0.0f );
+
+			SetMatFloatParam( pMatContact, "$c0_x", flEffectiveContact );
+			SetMatFloatParam( pMatContact, "$c0_y", clamp( r_postfx_contact_len.GetFloat(), 0.012f, 0.08f ) );
+			SetMatFloatParam( pMatContact, "$c0_z", 0.014f );
+			SetMatFloatParam( pMatContact, "$c0_w", ( nDebug == 3 ) ? 1.0f : 0.0f );
+
+			SetMatFloatParam( pMatContact, "$c1_x", flAspect );
+			SetMatFloatParam( pMatContact, "$c1_y", flTanHalfFovY );
+			SetMatFloatParam( pMatContact, "$c1_z", clamp( flSunStr, 0.0f, 1.0f ) );
+			SetMatFloatParam( pMatContact, "$c1_w", 0.0f );
+
+			SetMatFloatParam( pMatContact, "$c2_x", vLightView.x );
+			SetMatFloatParam( pMatContact, "$c2_y", vLightView.y );
+			SetMatFloatParam( pMatContact, "$c2_z", vLightView.z );
+			SetMatFloatParam( pMatContact, "$c2_w", 1.0f );
+
+			int nTexW = pContactColorTex->GetActualWidth();
+			int nTexH = pContactColorTex->GetActualHeight();
+
+			pRenderContext->DrawScreenSpaceRectangle(
+				pMatContact,
 				x, y, w, h,
 				0.0f, 0.0f, (float)( nTexW - 1 ), (float)( nTexH - 1 ),
 				nTexW, nTexH,

@@ -1,0 +1,142 @@
+//=============================================================================
+// Modern PostFX Pass 0.5 Pixel Shader: Screen-Space Contact Shadows (SM 3.0)
+// Compiled natively with vkd3d-compiler (-b d3dbc -p ps_3_0) and packed as VCS v6
+// Short-range 7-step jittered screen-space raymarch along sun/key-light vector
+// to ground crates, props, debris, and fine crevices that CSM bias misses.
+//=============================================================================
+
+sampler2D ColorTex : register(s0);
+sampler2D DepthTex : register(s1);
+
+float4 g_Params0    : register(c0); // x=strength, y=rayLenNorm, z=thickness, w=debugMode
+float4 g_Params1    : register(c1); // x=aspectRatio, y=tanHalfFovY, z=outdoorVis, w=unused
+float4 g_LightView  : register(c2); // xyz=unit vector toward sun/key light in view space (+X=right,+Y=up,+Z=fwd)
+float4 g_TexelSize  : register(c4); // xy=1/width, 1/height (auto-set by screenspace_general)
+
+struct PS_INPUT
+{
+    float2 uv : TEXCOORD0;
+};
+
+float4 main(PS_INPUT i) : COLOR0
+{
+    float2 uv = i.uv;
+    float2 texel = g_TexelSize.xy;
+
+    float3 baseCol = tex2D(ColorTex, uv).rgb;
+    float d0 = tex2D(DepthTex, uv).a;
+
+    float debugFlag = step(0.5, g_Params0.w);
+
+    // Protect viewmodel (d0 <= 0.024) and sky/distant background (d0 >= 0.78)
+    if (d0 <= 0.024 || d0 >= 0.78)
+    {
+        return lerp(float4(baseCol, d0), float4(1.0, 1.0, 1.0, 1.0), debugFlag);
+    }
+
+    float aspect = max(g_Params1.x, 0.5);
+    float tanHalf = max(g_Params1.y, 0.25);
+    float sx = aspect * tanHalf;
+    float sy = tanHalf;
+
+    // View-space position P0 (normalized depth units: 1.0 = r_destalpharange = 1024 units)
+    float2 ndc = float2(uv.x * 2.0 - 1.0, 1.0 - uv.y * 2.0);
+    float3 P0 = float3(ndc.x * sx * d0, ndc.y * sy * d0, d0);
+
+    // Bilateral depth derivatives to reconstruct surface normal (prevents backface self-shadowing)
+    float dL = tex2D(DepthTex, uv + float2(-texel.x, 0.0)).a;
+    float dR = tex2D(DepthTex, uv + float2( texel.x, 0.0)).a;
+    float dU = tex2D(DepthTex, uv + float2(0.0, -texel.y)).a;
+    float dD = tex2D(DepthTex, uv + float2(0.0,  texel.y)).a;
+
+    float ddx = (abs(dR - d0) < abs(d0 - dL)) ? (dR - d0) : (d0 - dL);
+    float ddy = (abs(dU - d0) < abs(d0 - dD)) ? (dU - d0) : (d0 - dD);
+
+    float3 Px = float3(2.0 * texel.x * sx * d0 + ndc.x * sx * ddx, ndc.y * sy * ddx, ddx);
+    float3 Py = float3(ndc.x * sx * ddy, 2.0 * texel.y * sy * d0 + ndc.y * sy * ddy, ddy);
+
+    float3 N = normalize(cross(Px, Py));
+    if (N.z > 0.0)
+        N = -N;
+
+    float3 L = normalize(g_LightView.xyz);
+    float NdotL = dot(N, L);
+
+    // Only cast contact shadows on surfaces facing the key/sun light
+    float facingMask = saturate((NdotL - 0.04) * 4.5);
+
+    // Short-range world ray length scales gently with distance for consistent grounding
+    float rayLen = clamp(g_Params0.y, 0.012, 0.08) * (0.65 + d0 * 1.45);
+    float maxSafe = (L.z < -0.001) ? min(rayLen, (P0.z - 0.016) / (-L.z)) : rayLen;
+    float3 P1 = P0 + L * max(maxSafe, 0.004);
+
+    float invZ1 = 1.0 / max(P1.z, 0.002);
+    float2 uv1 = float2((P1.x * invZ1 / sx) * 0.5 + 0.5, 0.5 - (P1.y * invZ1 / sy) * 0.5);
+
+    float2 deltaUV = uv1 - uv;
+    float uvLen = length(deltaUV);
+    float uvValid = saturate((uvLen - texel.y * 1.5) / max(texel.y * 3.5, 0.0005));
+
+    // Cap screen-space ray span so 7 steps stay dense and artifact-free up close
+    float scale = min(1.0, 0.12 / max(uvLen, 0.0001));
+    deltaUV *= scale;
+    float deltaD = (P1.z - P0.z) * scale;
+
+    // Interleaved gradient noise per pixel to dither steps cleanly
+    float2 px = uv / max(texel, float2(0.0001, 0.0001));
+    float jitter = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
+
+    float2 stepUV = deltaUV * (1.0 / 7.0);
+    float stepD = deltaD * (1.0 / 7.0);
+
+    // Slope-aware depth bias and foreground thickness rejection
+    float bias = 0.0011 + d0 * 0.0060 + (1.0 - saturate(NdotL)) * 0.0025;
+    float thickness = max(g_Params0.z, 0.010) + d0 * 0.045;
+    float invBiasBand = 1.0 / max(bias * 1.35, 0.0015);
+    float invThickBand = 1.0 / max(thickness * 0.45, 0.004);
+
+    float startOffset = 0.60 + jitter * 0.75;
+    float2 curUV = uv + stepUV * startOffset;
+    float curD = d0 + stepD * startOffset;
+
+    float occ = 0.0;
+
+    // 7-step branchless screen-space contact shadow raymarch
+    for (int s = 0; s < 7; ++s)
+    {
+        float2 suv = saturate(curUV);
+        float2 edgeMin = min(curUV, 1.0 - curUV);
+        float inBounds = saturate(min(edgeMin.x, edgeMin.y) * 80.0);
+        float sampleD = tex2D(DepthTex, suv).a;
+
+        // Ignore viewmodel depth (<= 0.024) and sky (>= 0.95)
+        float validSample = saturate((sampleD - 0.024) * 200.0) * saturate((0.95 - sampleD) * 50.0);
+
+        float diff = curD - sampleD;
+        float depthHit = saturate((diff - bias) * invBiasBand) * saturate((thickness - diff) * invThickBand);
+        float stepFade = 1.0 - float(s) * 0.095;
+
+        occ = max(occ, depthHit * stepFade * inBounds * validSample);
+
+        curUV += stepUV;
+        curD += stepD;
+    }
+
+    // Distance fade: crisp near/mid range, smoothly hands off to CSM/baked lighting at distance
+    float distFade = saturate((d0 - 0.024) * 45.0) * saturate((0.72 - d0) * 3.8);
+
+    // Protect bright emissive lights/consoles from being darkened
+    float luma = dot(baseCol, float3(0.299, 0.587, 0.114));
+    float emissiveProtect = saturate(1.0 - max(luma - 0.80, 0.0) * 3.2);
+
+    float strength = lerp(saturate(g_Params0.x * 0.56), 1.0, debugFlag);
+    float shadowAmt = saturate(occ * strength * distFade * facingMask * uvValid * emissiveProtect);
+
+    // Apply subtle cool-tinted ambient shadow darkening (physically matches warm sun + sky fill)
+    float3 shadowFactor = float3(1.0 - shadowAmt, 1.0 - shadowAmt * 0.96, 1.0 - shadowAmt * 0.89);
+    float4 shadedOut = float4(baseCol * shadowFactor, d0);
+    float vis = 1.0 - shadowAmt;
+    float4 debugOut = float4(vis, vis, vis, 1.0);
+
+    return lerp(shadedOut, debugOut, debugFlag);
+}

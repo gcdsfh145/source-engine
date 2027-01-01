@@ -1049,6 +1049,7 @@ class COptionsSubVideoEnhanceDlg : public vgui::Frame
 		SLIDER_SUN_INTENSITY = 0,
 		SLIDER_SUN_FILTER,
 		SLIDER_SSAO,
+		SLIDER_CONTACT,
 		SLIDER_SSR,
 		SLIDER_ATMO,
 		SLIDER_GODRAYS,
@@ -1110,6 +1111,7 @@ public:
 		m_pSunCascades  = new CheckButton( this, "EnhSunCascades", "" );
 		m_pDLightEnh    = new CheckButton( this, "EnhDLight", "" );
 		m_pAutoPBR      = new CheckButton( this, "EnhAutoPBR", "" );
+		m_pAutoExtended = new CheckButton( this, "EnhAutoPBRFull", "" );
 		m_pAutoNormals  = new CheckButton( this, "EnhAutoNormals", "" );
 		m_pAutoParallax = new CheckButton( this, "EnhAutoParallax", "" );
 		m_pPerfHUD      = new CheckButton( this, "EnhPerfHUD", "" );
@@ -1118,6 +1120,7 @@ public:
 		m_pPostFXMaster = new CheckButton( this, "EnhPostFXMaster", "" );
 		m_pPostFXSSR    = new CheckButton( this, "EnhPostFXSSR", "" );
 		m_pPostFXSSAO   = new CheckButton( this, "EnhPostFXSSAO", "" );
+		m_pPostFXContact = new CheckButton( this, "EnhPostFXContact", "" );
 		m_pPostFXAtmo   = new CheckButton( this, "EnhPostFXAtmo", "" );
 		m_pPostFXGodRay = new CheckButton( this, "EnhPostFXGodRays", "" );
 		m_pPostFXBloom  = new CheckButton( this, "EnhPostFXBloom", "" );
@@ -1129,15 +1132,17 @@ public:
 		m_pSunCascades->SetText(  bZH ? L"双级联太阳阴影 (近+远)" : L"Dual-Cascade CSM (Near+Far)" );
 		m_pDLightEnh->SetText(    bZH ? L"动态光与柔影增强" : L"Dynamic Lights & Soft Shadows" );
 		m_pAutoPBR->SetText(      bZH ? L"自动 PBR 材质增强" : L"Auto PBR Materials" );
+		m_pAutoExtended->SetText( bZH ? L"扩展墙壁/全场景 PBR" : L"Extended Wall & World PBR" );
 		m_pAutoNormals->SetText(  bZH ? L"自动生成法线贴图" : L"Auto Normal Maps" );
 		m_pAutoParallax->SetText( bZH ? L"PBR 视差遮蔽 (POM)" : L"PBR Parallax (POM)" );
 		m_pPerfHUD->SetText(      bZH ? L"性能监控 HUD (FPS/光影)" : L"Performance HUD (FPS/Pipe)" );
 		m_pGyroAim->SetText(      bZH ? L"陀螺仪辅助瞄准 (Gyro)" : L"Gyroscope Aim Assist" );
 
-		m_pPostFXMaster->SetText( bZH ? L"高级后处理总开关" : L"Modern PostFX (Master)" );
-		m_pPostFXSSR->SetText(    bZH ? L"屏幕空间反射 (SSR 倒影)" : L"Screen-Space Reflections" );
-		m_pPostFXSSAO->SetText(   bZH ? L"SSAO 环境光遮蔽" : L"SSAO Ambient Occlusion" );
-		m_pPostFXAtmo->SetText(   bZH ? L"大气散射 / 空气透视" : L"Atmospheric Scattering" );
+		m_pPostFXMaster->SetText(  bZH ? L"高级后处理总开关" : L"Modern PostFX (Master)" );
+		m_pPostFXSSR->SetText(     bZH ? L"屏幕空间反射 (SSR 倒影)" : L"Screen-Space Reflections" );
+		m_pPostFXSSAO->SetText(    bZH ? L"SSAO 环境光遮蔽" : L"SSAO Ambient Occlusion" );
+		m_pPostFXContact->SetText( bZH ? L"屏幕空间接触阴影" : L"Screen-Space Contact Shadows" );
+		m_pPostFXAtmo->SetText(    bZH ? L"大气散射 / 空气透视" : L"Atmospheric Scattering" );
 		m_pPostFXGodRay->SetText( bZH ? L"太阳体积光 / 丁达尔" : L"Sun Shafts / God Rays" );
 		m_pPostFXBloom->SetText(  bZH ? L"现代阈值泛光 (Bloom)" : L"Modern Threshold Bloom" );
 		m_pPostFXACES->SetText(   bZH ? L"ACES 电影色调映射" : L"ACES Filmic Tonemap" );
@@ -1182,7 +1187,7 @@ public:
 		m_pCancelBtn->SetCommand( "Cancel" );
 
 		int w = ScalePx( 500 );
-		int h = ScalePx( 374 );
+		int h = ScalePx( 408 );
 		SetSize( w, h );
 		SwitchTab( 0 );
 		LayoutControls();
@@ -1296,8 +1301,9 @@ private:
 		static const SliderSpec_t s_Specs[NUM_ENHANCE_SLIDERS] = {
 			{ "r_sunshadow_intensity", L"太阳阴影亮度",   L"Sun Shadow Brightness", 0.20f, 2.50f, 1.20f },
 			{ "r_sunshadow_filter",    L"太阳阴影柔化",   L"Sun Shadow Softness",   0.50f, 5.00f, 2.50f },
-			{ "r_postfx_ssao",         L"SSAO 遮蔽强度",  L"SSAO Strength",         0.00f, 1.50f, 0.70f },
-			{ "r_postfx_ssr",          L"SSR 倒影强度",   L"SSR Reflection",        0.00f, 1.50f, 0.45f },
+			{ "r_postfx_ssao",            L"SSAO 遮蔽强度",  L"SSAO Strength",         0.00f, 1.50f, 0.70f },
+			{ "r_postfx_contact_shadows", L"接触阴影强度",   L"Contact Shadows",       0.00f, 1.50f, 0.75f },
+			{ "r_postfx_ssr",             L"SSR 倒影强度",   L"SSR Reflection",        0.00f, 1.50f, 0.45f },
 			{ "r_postfx_atmo",         L"大气散射强度",   L"Atmosphere Haze",       0.00f, 1.50f, 0.60f },
 			{ "r_postfx_godrays",      L"体积光束强度",   L"God Rays Strength",     0.00f, 1.50f, 0.55f },
 			{ "r_postfx_bloom",        L"Bloom 泛光强度", L"Bloom Glow",            0.00f, 1.50f, 0.45f },
@@ -1342,6 +1348,7 @@ private:
 	{
 		bool bOn = ( flVal > 0.005f );
 		if ( idx == SLIDER_SSAO )         m_pPostFXSSAO->SetSelected( bOn );
+		else if ( idx == SLIDER_CONTACT ) m_pPostFXContact->SetSelected( bOn );
 		else if ( idx == SLIDER_SSR )     m_pPostFXSSR->SetSelected( bOn );
 		else if ( idx == SLIDER_ATMO )    m_pPostFXAtmo->SetSelected( bOn );
 		else if ( idx == SLIDER_GODRAYS ) m_pPostFXGodRay->SetSelected( bOn );
@@ -1358,6 +1365,7 @@ private:
 				SetSliderFloat( idx, GetSliderSpec( idx ).flDefault );
 		};
 		syncOne( SLIDER_SSAO, m_pPostFXSSAO );
+		syncOne( SLIDER_CONTACT, m_pPostFXContact );
 		syncOne( SLIDER_SSR, m_pPostFXSSR );
 		syncOne( SLIDER_ATMO, m_pPostFXAtmo );
 		syncOne( SLIDER_GODRAYS, m_pPostFXGodRay );
@@ -1388,6 +1396,7 @@ private:
 		m_pSunCascades->SetVisible( bShowToggles );
 		m_pDLightEnh->SetVisible( bShowToggles );
 		m_pAutoPBR->SetVisible( bShowToggles );
+		m_pAutoExtended->SetVisible( bShowToggles );
 		m_pAutoNormals->SetVisible( bShowToggles );
 		m_pAutoParallax->SetVisible( bShowToggles );
 		m_pPerfHUD->SetVisible( bShowToggles );
@@ -1395,6 +1404,7 @@ private:
 		m_pPostFXMaster->SetVisible( bShowToggles );
 		m_pPostFXSSR->SetVisible( bShowToggles );
 		m_pPostFXSSAO->SetVisible( bShowToggles );
+		m_pPostFXContact->SetVisible( bShowToggles );
 		m_pPostFXAtmo->SetVisible( bShowToggles );
 		m_pPostFXGodRay->SetVisible( bShowToggles );
 		m_pPostFXBloom->SetVisible( bShowToggles );
@@ -1457,6 +1467,8 @@ private:
 
 		m_pAutoPBR->SetBounds( col1X, y1, colW, rowH );
 		y1 += rowH + gap;
+		m_pAutoExtended->SetBounds( col1X + indent, y1, colW - indent, rowH );
+		y1 += rowH + gap;
 		m_pAutoNormals->SetBounds( col1X + indent, y1, colW - indent, rowH );
 		y1 += rowH + gap;
 		m_pAutoParallax->SetBounds( col1X + indent, y1, colW - indent, rowH );
@@ -1473,6 +1485,8 @@ private:
 		y2 += rowH + gap;
 		m_pPostFXSSAO->SetBounds( col2X + indent, y2, colW - indent, rowH );
 		y2 += rowH + gap;
+		m_pPostFXContact->SetBounds( col2X + indent, y2, colW - indent, rowH );
+		y2 += rowH + gap;
 		m_pPostFXAtmo->SetBounds( col2X + indent, y2, colW - indent, rowH );
 		y2 += rowH + gap;
 		m_pPostFXGodRay->SetBounds( col2X + indent, y2, colW - indent, rowH );
@@ -1485,15 +1499,16 @@ private:
 		y2 += rowH + gap;
 		m_pPostFXCAS->SetBounds( col2X + indent, y2, colW - indent, rowH );
 
-		// Tab 1 layout: 2 columns x 5 rows of touch-friendly sliders
-		int lblH = ScalePx( 16 );
-		int sldH = ScalePx( 24 );
-		int cellGap = ScalePx( 8 );
+		// Tab 1 layout: 2 columns x 6 rows of touch-friendly sliders
+		int lblH = ScalePx( 15 );
+		int sldH = ScalePx( 22 );
+		int cellGap = ScalePx( 5 );
 		int valW = ScalePx( 42 );
+		int rowsPerCol = ( NUM_ENHANCE_SLIDERS + 1 ) / 2;
 		for ( int i = 0; i < NUM_ENHANCE_SLIDERS; ++i )
 		{
-			int col = i / 5;
-			int row = i % 5;
+			int col = i / rowsPerCol;
+			int row = i % rowsPerCol;
 			int cx = ( col == 0 ) ? col1X : col2X;
 			int cy = topY + row * ( lblH + sldH + cellGap );
 			m_pSliderLabels[i]->SetBounds( cx, cy, colW - valW, lblH );
@@ -1517,12 +1532,14 @@ private:
 		m_pSunCascades->SetEnabled( bSun );
 
 		bool bPBR = m_pAutoPBR->IsEnabled() && m_pAutoPBR->IsSelected();
+		m_pAutoExtended->SetEnabled( bPBR );
 		m_pAutoNormals->SetEnabled( bPBR );
 		m_pAutoParallax->SetEnabled( bPBR );
 
 		bool bPostFX = m_pPostFXMaster->IsEnabled() && m_pPostFXMaster->IsSelected();
 		m_pPostFXSSR->SetEnabled( bPostFX );
 		m_pPostFXSSAO->SetEnabled( bPostFX );
+		m_pPostFXContact->SetEnabled( bPostFX );
 		m_pPostFXAtmo->SetEnabled( bPostFX );
 		m_pPostFXGodRay->SetEnabled( bPostFX );
 		m_pPostFXBloom->SetEnabled( bPostFX );
@@ -1545,10 +1562,12 @@ private:
 		m_pDLightEnh->SetSelected( r_dlight_enhance.IsValid() && r_dlight_enhance.GetBool() );
 
 		ConVarRef mat_autopbr_enable( "mat_autopbr_enable" );
+		ConVarRef mat_autopbr_extended( "mat_autopbr_extended" );
 		ConVarRef mat_autopbr_gen_normals( "mat_autopbr_gen_normals" );
 		ConVarRef mat_autopbr_parallax( "mat_autopbr_parallax" );
 		m_pAutoPBR->SetEnabled( mat_autopbr_enable.IsValid() );
 		m_pAutoPBR->SetSelected( mat_autopbr_enable.IsValid() && mat_autopbr_enable.GetBool() );
+		m_pAutoExtended->SetSelected( mat_autopbr_extended.IsValid() && mat_autopbr_extended.GetBool() );
 		m_pAutoNormals->SetSelected( mat_autopbr_gen_normals.IsValid() && mat_autopbr_gen_normals.GetBool() );
 		m_pAutoParallax->SetSelected( mat_autopbr_parallax.IsValid() && mat_autopbr_parallax.GetBool() );
 
@@ -1563,6 +1582,7 @@ private:
 		ConVarRef r_postfx_modern( "r_postfx_modern" );
 		ConVarRef r_postfx_ssr( "r_postfx_ssr" );
 		ConVarRef r_postfx_ssao( "r_postfx_ssao" );
+		ConVarRef r_postfx_contact_shadows( "r_postfx_contact_shadows" );
 		ConVarRef r_postfx_atmo( "r_postfx_atmo" );
 		ConVarRef r_postfx_godrays( "r_postfx_godrays" );
 		ConVarRef r_postfx_bloom( "r_postfx_bloom" );
@@ -1573,6 +1593,7 @@ private:
 		m_pPostFXMaster->SetSelected( r_postfx_modern.IsValid() && r_postfx_modern.GetBool() );
 		m_pPostFXSSR->SetSelected( r_postfx_ssr.IsValid() && r_postfx_ssr.GetFloat() > 0.001f );
 		m_pPostFXSSAO->SetSelected( r_postfx_ssao.IsValid() && r_postfx_ssao.GetFloat() > 0.001f );
+		m_pPostFXContact->SetSelected( r_postfx_contact_shadows.IsValid() && r_postfx_contact_shadows.GetFloat() > 0.001f );
 		m_pPostFXAtmo->SetSelected( r_postfx_atmo.IsValid() && r_postfx_atmo.GetFloat() > 0.001f );
 		m_pPostFXGodRay->SetSelected( r_postfx_godrays.IsValid() && r_postfx_godrays.GetFloat() > 0.001f );
 		m_pPostFXBloom->SetSelected( r_postfx_bloom.IsValid() && r_postfx_bloom.GetFloat() > 0.001f );
@@ -1608,12 +1629,14 @@ private:
 		m_pSunCascades->SetSelected( bCSM2 );
 		if ( m_pDLightEnh->IsEnabled() )    m_pDLightEnh->SetSelected( bDL );
 		if ( m_pAutoPBR->IsEnabled() )      m_pAutoPBR->SetSelected( bPBR );
+		m_pAutoExtended->SetSelected( nLevel >= 3 );
 		m_pAutoNormals->SetSelected( bNorm );
 		m_pAutoParallax->SetSelected( bPOM );
 		if ( m_pPostFXMaster->IsEnabled() ) m_pPostFXMaster->SetSelected( bPost );
 
 		m_pPostFXSSR->SetSelected( nLevel >= 3 );
 		m_pPostFXSSAO->SetSelected( nLevel >= 2 );
+		m_pPostFXContact->SetSelected( nLevel >= 2 );
 		m_pPostFXAtmo->SetSelected( nLevel >= 2 );
 		m_pPostFXGodRay->SetSelected( nLevel >= 2 );
 		m_pPostFXBloom->SetSelected( nLevel >= 2 );
@@ -1625,6 +1648,7 @@ private:
 		SetSliderFloat( SLIDER_SUN_INTENSITY, 1.20f );
 		SetSliderFloat( SLIDER_SUN_FILTER,    ( nLevel >= 2 ) ? 2.50f : 1.80f );
 		SetSliderFloat( SLIDER_SSAO,          ( nLevel >= 3 ) ? 0.80f : ( ( nLevel >= 2 ) ? 0.70f : 0.0f ) );
+		SetSliderFloat( SLIDER_CONTACT,       ( nLevel >= 3 ) ? 0.90f : ( ( nLevel >= 2 ) ? 0.75f : 0.0f ) );
 		SetSliderFloat( SLIDER_SSR,           ( nLevel >= 3 ) ? 0.55f : 0.0f );
 		SetSliderFloat( SLIDER_ATMO,          ( nLevel >= 2 ) ? 0.60f : 0.0f );
 		SetSliderFloat( SLIDER_GODRAYS,       ( nLevel >= 2 ) ? 0.55f : 0.0f );
@@ -1689,6 +1713,7 @@ private:
 		if ( m_pAutoPBR->IsEnabled() )
 		{
 			ApplyBoolConVar( "mat_autopbr_enable", m_pAutoPBR->IsSelected() );
+			ApplyBoolConVar( "mat_autopbr_extended", m_pAutoExtended->IsSelected() );
 			ApplyBoolConVar( "mat_autopbr_gen_normals", m_pAutoNormals->IsSelected() );
 			ApplyBoolConVar( "mat_autopbr_parallax", m_pAutoParallax->IsSelected() );
 		}
@@ -1724,6 +1749,7 @@ private:
 			};
 			applyToggleSlider( SLIDER_SSR, m_pPostFXSSR );
 			applyToggleSlider( SLIDER_SSAO, m_pPostFXSSAO );
+			applyToggleSlider( SLIDER_CONTACT, m_pPostFXContact );
 			applyToggleSlider( SLIDER_ATMO, m_pPostFXAtmo );
 			applyToggleSlider( SLIDER_GODRAYS, m_pPostFXGodRay );
 			applyToggleSlider( SLIDER_BLOOM, m_pPostFXBloom );
@@ -1757,6 +1783,7 @@ private:
 	vgui::CheckButton *m_pSunCascades;
 	vgui::CheckButton *m_pDLightEnh;
 	vgui::CheckButton *m_pAutoPBR;
+	vgui::CheckButton *m_pAutoExtended;
 	vgui::CheckButton *m_pAutoNormals;
 	vgui::CheckButton *m_pAutoParallax;
 	vgui::CheckButton *m_pPerfHUD;
@@ -1764,6 +1791,7 @@ private:
 	vgui::CheckButton *m_pPostFXMaster;
 	vgui::CheckButton *m_pPostFXSSR;
 	vgui::CheckButton *m_pPostFXSSAO;
+	vgui::CheckButton *m_pPostFXContact;
 	vgui::CheckButton *m_pPostFXAtmo;
 	vgui::CheckButton *m_pPostFXGodRay;
 	vgui::CheckButton *m_pPostFXBloom;

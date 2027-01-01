@@ -114,7 +114,7 @@ static ConVar	r_flex			( "r_flex", "1" );
 static ConVar	r_eyes			( "r_eyes", "1" );
 static ConVar	r_skin			( "r_skin", "0", FCVAR_CHEAT );
 static ConVar	r_modelwireframedecal ( "r_modelwireframedecal", "0", FCVAR_CHEAT );
-static ConVar	r_maxmodeldecal ( "r_maxmodeldecal", "50" );
+static ConVar	r_maxmodeldecal ( "r_maxmodeldecal", "128" );
 
 static StudioRenderConfig_t s_StudioRenderConfig;
 

@@ -682,7 +682,7 @@ void CTextureAllocator::GetTextureRect(TextureHandle_t handle, int& x, int& y, i
 #define SHADOW_CULL_TOLERANCE 0.5f
 
 static ConVar r_shadows( "r_shadows", "1" ); // hook into engine's cvars..
-static ConVar r_shadowmaxrendered("r_shadowmaxrendered", "32");
+static ConVar r_shadowmaxrendered("r_shadowmaxrendered", "64");
 static ConVar r_shadows_gamecontrol( "r_shadows_gamecontrol", "-1", FCVAR_CHEAT );	 // hook into engine's cvars..
 
 //-----------------------------------------------------------------------------
@@ -1292,7 +1292,7 @@ bool CClientShadowMgr::Init()
 
 	bool bTools = CommandLine()->CheckParm( "-tools" ) != NULL;
 	(void)bTools;
-	m_nMaxDepthTextureShadows = 4;	// Support simultaneous real-time sun shadow + player flashlight + map projected textures
+	m_nMaxDepthTextureShadows = 8;	// Support simultaneous 2-cascade sun shadow + player flashlight + multiple map projected textures
 
 	bool bLowEnd = ( g_pMaterialSystemHardwareConfig->GetDXSupportLevel() < 80 );
 
