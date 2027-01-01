@@ -3398,6 +3398,8 @@ bool CShaderAPIDx8::OwnGPUResources( bool bEnable )
 //-----------------------------------------------------------------------------
 // Reset render state (to its initial value)
 //-----------------------------------------------------------------------------
+static ConVar r_destalpharange( "r_destalpharange", "1024.0", FCVAR_ARCHIVE, "Linear camera depth range written to dest alpha (used by SSAO, Sun Shafts, and soft particles)." );
+
 void CShaderAPIDx8::ResetRenderState( bool bFullReset )
 {
 	LOCK_SHADERAPI();
@@ -3452,7 +3454,7 @@ void CShaderAPIDx8::ResetRenderState( bool bFullReset )
 	}
 
 	//Set the default compressed depth range written to dest alpha. Only need to compress it for 8bit alpha to get a useful gradient.
-	m_DynamicState.m_DestAlphaDepthRange = (g_pHardwareConfig->GetHDRType() == HDR_TYPE_FLOAT) ? 8192.0f : 192.0f;
+	m_DynamicState.m_DestAlphaDepthRange = (g_pHardwareConfig->GetHDRType() == HDR_TYPE_FLOAT) ? 8192.0f : clamp( r_destalpharange.GetFloat(), 192.0f, 8192.0f );
 
 	m_CachedAmbientLightCube = STATE_CHANGED;
 
@@ -5898,7 +5900,9 @@ void CShaderAPIDx8::UpdatePixelFogColorConstant( void )
 		NO_DEFAULT;
 	};	
 
-	fogColor[3] = 1.0f / m_DynamicState.m_DestAlphaDepthRange;
+	float flDepthRange = (g_pHardwareConfig->GetHDRType() == HDR_TYPE_FLOAT) ? 8192.0f : clamp( r_destalpharange.GetFloat(), 192.0f, 8192.0f );
+	m_DynamicState.m_DestAlphaDepthRange = flDepthRange;
+	fogColor[3] = 1.0f / flDepthRange;
 
 	SetPixelShaderConstant( LINEAR_FOG_COLOR, fogColor );
 }

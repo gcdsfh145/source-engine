@@ -516,6 +516,21 @@ public:
 		}
 	}
 
+	bool GetSunPostFXInfo( Vector &vOutToSunDir, Vector &vOutSunColor, float &flOutSunStrength )
+	{
+		if ( !engine || !engine->IsInGame() )
+			return false;
+		if ( !m_bMapParsed )
+			ParseMapLightEnvironment();
+		if ( !m_bMapHasSun )
+			return false;
+
+		vOutToSunDir = -m_vecSunDir;
+		vOutSunColor = m_vecSunColor;
+		flOutSunStrength = m_flMapBrightnessScale * m_flSkyVisSmoothed;
+		return true;
+	}
+
 private:
 	void DestroySunLight()
 	{
@@ -803,4 +818,9 @@ private:
 };
 
 static CClientSunShadowSystem g_ClientSunShadowSystem;
+
+bool GetClientSunPostFXInfo( Vector &vOutToSunDir, Vector &vOutSunColor, float &flOutSunStrength )
+{
+	return g_ClientSunShadowSystem.GetSunPostFXInfo( vOutToSunDir, vOutSunColor, flOutSunStrength );
+}
 

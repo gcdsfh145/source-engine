@@ -45,6 +45,7 @@ private:
 	MESSAGE_FUNC_INT( OnCheckButtonChecked, "CheckButtonChecked", state );
 	MESSAGE_FUNC_PTR_CHARPTR( OnTextChanged, "TextChanged", panel, text );
 	MESSAGE_FUNC( OpenAdvanced, "OpenAdvanced" );
+	MESSAGE_FUNC( OpenEnhance, "OpenEnhance" );
 	MESSAGE_FUNC( LaunchBenchmark, "LaunchBenchmark" );
 	MESSAGE_FUNC( OpenGammaDialog, "OpenGammaDialog" );
 
@@ -64,12 +65,12 @@ private:
 	vgui::ComboBox		*m_pVRMode;
 	vgui::Button		*m_pGammaButton;
 	vgui::Button		*m_pAdvanced;
+	vgui::Button		*m_pEnhanceButton;
 	vgui::Button		*m_pBenchmark;
 	vgui::CheckButton	*m_pHDContent;
-	vgui::CheckButton	*m_pSunShadows;
-	vgui::CheckButton	*m_pAutoPBR;
 
 	vgui::DHANDLE<class COptionsSubVideoAdvancedDlg> m_hOptionsSubVideoAdvancedDlg;
+	vgui::DHANDLE<class COptionsSubVideoEnhanceDlg> m_hOptionsSubVideoEnhanceDlg;
 	vgui::DHANDLE<class CGammaDialog> m_hGammaDialog;
 
 	bool m_bRequireRestart;

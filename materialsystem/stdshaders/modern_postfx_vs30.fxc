@@ -1,0 +1,24 @@
+//=============================================================================
+// Modern PostFX Vertex Shader (SM 3.0)
+// Paired with modern_postfx_ps30 via screenspace_general (strict D3D9 vs_3_0 + ps_3_0)
+//=============================================================================
+
+struct VS_INPUT
+{
+    float3 vPos : POSITION0;
+    float2 vUV  : TEXCOORD0;
+};
+
+struct VS_OUTPUT
+{
+    float4 projPos : POSITION0;
+    float2 uv      : TEXCOORD0;
+};
+
+VS_OUTPUT main(VS_INPUT v)
+{
+    VS_OUTPUT o;
+    o.projPos = float4(v.vPos, 1.0);
+    o.uv = v.vUV;
+    return o;
+}

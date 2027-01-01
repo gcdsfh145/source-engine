@@ -590,6 +590,11 @@ ImageFormat FindNearestSupportedBackBufferFormat( UINT displayAdapter,
 	case IMAGE_FORMAT_BGR888:
 	case IMAGE_FORMAT_RGB888_BLUESCREEN:
 	case IMAGE_FORMAT_BGRX8888:
+#if defined( DXVK_NATIVE )
+		// Prefer A8R8G8B8 so dest-alpha depth writes (SSAO, Sun Shafts, soft particles) are preserved.
+		if (IsFrameBufferFormatValid( displayAdapter, deviceType, d3dDisplayFormat, D3DFMT_A8R8G8B8, bIsWindowed ))
+			return IMAGE_FORMAT_BGRA8888;
+#endif
 		if (IsFrameBufferFormatValid( displayAdapter, deviceType, d3dDisplayFormat, D3DFMT_X8R8G8B8, bIsWindowed ))
 			return IMAGE_FORMAT_BGRX8888;
 

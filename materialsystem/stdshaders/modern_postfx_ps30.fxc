@@ -1,0 +1,197 @@
+//=============================================================================
+// Modern PostFX Pixel Shader (SM 3.0, < 512 instructions for mobile speed)
+// Compiled natively with vkd3d-compiler (-b d3dbc -p ps_3_0) and packed as VCS v6
+// Features:
+//   - Symmetric-Pair Horizon SSAO (depth-only, zero slope banding, viewmodel-safe)
+//   - Screen-Space Sun Shafts / God Rays (linked to map light_environment)
+//   - Contrast-Adaptive Sharpening (CAS)
+//   - ACES Filmic Tonemapping + Natural Saturation + Subtle Vignette
+//=============================================================================
+
+sampler2D ColorTex : register(s0);
+sampler2D DepthTex : register(s1);
+
+float4 g_Params0   : register(c0); // x=ssaoStrength, y=ssaoRadius, z=acesStrength, w=casStrength
+float4 g_Params1   : register(c1); // x=sunU, y=sunV, z=godrayStrength, w=vignetteStrength
+float4 g_Params2   : register(c2); // xyz=sunColor, w=exposureBoost
+float4 g_Params3   : register(c3); // x=aspectRatio, y=depthRange, z=saturation, w=debugMode
+float4 g_TexelSize : register(c4); // xy=1/width, 1/height (auto-set by screenspace_general)
+
+struct PS_INPUT
+{
+    float2 uv : TEXCOORD0;
+};
+
+float3 SRGBToLinear(float3 c)
+{
+    float3 x = saturate(c);
+    return x * (x * 0.8 + 0.2 * x * x);
+}
+
+float3 LinearToSRGB(float3 c)
+{
+    float3 x = saturate(c);
+    return sqrt(x);
+}
+
+float3 ACESFilm(float3 x)
+{
+    return saturate((x * (2.51 * x + 0.03)) / (x * (2.43 * x + 0.59) + 0.14));
+}
+
+float ComputeLuma(float3 c)
+{
+    return dot(c, float3(0.299, 0.587, 0.114));
+}
+
+float4 main(PS_INPUT i) : COLOR0
+{
+    float2 uv = i.uv;
+    float2 texel = g_TexelSize.xy;
+    float2 px = uv / max(texel, float2(0.0001, 0.0001));
+
+    float3 srgbCenter = tex2D(ColorTex, uv).rgb;
+    float d0 = tex2D(DepthTex, uv).a;
+
+    // Debug mode 1: raw linear depth
+    if (g_Params3.w > 0.5 && g_Params3.w < 1.5)
+    {
+        return float4(d0, d0, d0, 1.0);
+    }
+
+    // -------------------------------------------------------------------------
+    // 1. Contrast-Adaptive Sharpening (CAS)
+    // -------------------------------------------------------------------------
+    float3 colSRGB = srgbCenter;
+    if (g_Params0.w > 0.001)
+    {
+        float3 cN = tex2D(ColorTex, uv + float2(0.0, -texel.y)).rgb;
+        float3 cS = tex2D(ColorTex, uv + float2(0.0,  texel.y)).rgb;
+        float3 cW = tex2D(ColorTex, uv + float2(-texel.x, 0.0)).rgb;
+        float3 cE = tex2D(ColorTex, uv + float2( texel.x, 0.0)).rgb;
+
+        float3 mn = min(srgbCenter, min(min(cN, cS), min(cW, cE)));
+        float3 mx = max(srgbCenter, max(max(cN, cS), max(cW, cE)));
+        float3 amp = sqrt(saturate(min(mn, 1.0 - mx) / max(mx, 0.001)));
+
+        float peak = -1.0 / lerp(8.0, 5.0, saturate(g_Params0.w));
+        float3 w = amp * peak;
+        float3 sharp = ((cN + cS + cW + cE) * w + srgbCenter) / max(1.0 + 4.0 * w, 0.001);
+        colSRGB = lerp(srgbCenter, saturate(sharp), saturate(g_Params0.w));
+    }
+
+    // Interleaved gradient noise for jittering SSAO & Sun Shafts
+    float noise = frac(52.9829189 * frac(dot(px, float2(0.06711056, 0.00583715))));
+
+    // -------------------------------------------------------------------------
+    // 2. Symmetric-Pair Horizon SSAO (4 opposing pairs = 8 taps)
+    // -------------------------------------------------------------------------
+    float ao = 1.0;
+    if (g_Params0.x > 0.001 && d0 > 0.022 && d0 < 0.96)
+    {
+        float aspect = max(g_Params3.x, 0.5);
+        float baseRadius = clamp(g_Params0.y / max(d0, 0.08), texel.y * 3.0, 0.032);
+        float2 scaleXY = float2(baseRadius / aspect, baseRadius);
+
+        float angle = noise * 6.2831853;
+        float sA = sin(angle);
+        float cA = cos(angle);
+
+        float2 dirs[4];
+        dirs[0] = float2( 0.45,  0.00);
+        dirs[1] = float2( 0.00,  0.70);
+        dirs[2] = float2( 0.65,  0.65);
+        dirs[3] = float2(-0.81,  0.81);
+
+        float rangeLimit = max(0.035, d0 * 0.28);
+        float invRange = 1.0 / rangeLimit;
+        float invPairRange = 2.2 * invRange;
+        float bias = 0.0045 + d0 * 0.008;
+
+        float occ = 0.0;
+        for (int k = 0; k < 4; ++k)
+        {
+            float2 d = dirs[k];
+            float2 off = float2(d.x * cA - d.y * sA, d.x * sA + d.y * cA) * scaleXY;
+
+            float diffPos = d0 - tex2D(DepthTex, uv + off).a;
+            float diffNeg = d0 - tex2D(DepthTex, uv - off).a;
+
+            float wPos = saturate(1.0 - abs(diffPos) * invRange);
+            float wNeg = saturate(1.0 - abs(diffNeg) * invRange);
+
+            float pairDiff = 0.5 * (diffPos * wPos + diffNeg * wNeg);
+            occ += saturate((pairDiff - bias) * invPairRange);
+        }
+
+        float distFade = saturate((0.96 - d0) * 6.0) * saturate((d0 - 0.022) * 45.0);
+        ao = clamp(1.0 - saturate(occ * 0.56 * g_Params0.x) * distFade, 0.30, 1.0);
+    }
+
+    // Debug mode 2: pure SSAO mask
+    if (g_Params3.w > 1.5)
+    {
+        return float4(ao, ao, ao, 1.0);
+    }
+
+    float3 linColor = SRGBToLinear(colSRGB);
+
+    // Apply SSAO while preserving bright lights/highlights
+    float aoProtected = lerp(ao, 1.0, saturate(ComputeLuma(linColor) * 0.45));
+    linColor *= aoProtected;
+
+    // -------------------------------------------------------------------------
+    // 3. Screen-Space Sun Shafts / God Rays (8-tap radial raymarch)
+    // -------------------------------------------------------------------------
+    if (g_Params1.z > 0.001)
+    {
+        float2 delta = g_Params1.xy - uv;
+        float2 aspectVec = float2(delta.x * max(g_Params3.x, 0.5), delta.y);
+        float radialMask = saturate(1.0 - length(aspectVec) * 0.82);
+        radialMask *= radialMask;
+
+        if (radialMask > 0.005)
+        {
+            float2 stepUV = delta * (0.84 / 6.0);
+            float2 curUV = uv + stepUV * noise;
+            float decay = 1.0;
+            float shaftAccum = 0.0;
+
+            for (int s = 0; s < 6; ++s)
+            {
+                curUV += stepUV;
+                float2 cuv = saturate(curUV);
+                float tapDepth = tex2D(DepthTex, cuv).a;
+                float tapBright = ComputeLuma(tex2D(ColorTex, cuv).rgb);
+
+                float skyMask = saturate((tapDepth - 0.88) * 9.5);
+                float brightMask = saturate((tapBright - 0.30) * 1.8);
+                shaftAccum += skyMask * brightMask * decay;
+                decay *= 0.80;
+            }
+
+            float3 sunTint = SRGBToLinear(max(g_Params2.xyz, 0.05));
+            linColor += sunTint * (shaftAccum * 0.16) * radialMask * g_Params1.z;
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // 4. ACES Filmic Tonemapping + Saturation + Subtle Vignette
+    // -------------------------------------------------------------------------
+    if (g_Params0.z > 0.001)
+    {
+        float3 acesCol = ACESFilm(linColor * max(g_Params2.w, 0.5));
+        linColor = lerp(linColor, acesCol, saturate(g_Params0.z));
+    }
+
+    float g = ComputeLuma(linColor);
+    linColor = max(lerp(float3(g, g, g), linColor, g_Params3.z), 0.0);
+
+    if (g_Params1.w > 0.001)
+    {
+        float2 centered = (uv - 0.5) * float2(max(g_Params3.x, 1.0) * 0.65, 1.0);
+        linColor *= (1.0 - saturate(dot(centered, centered) * g_Params1.w * 1.6));
+    }
+
+    return float4(LinearToSRGB(linColor), 1.0);
+}

@@ -49,6 +49,24 @@ typedef int SOCKET;
 #include "materialsystem/shader_vcs_version.h"
 #include "shadercompat.h"
 #include "pbr_embedded_vcs.h"
+#include "modern_postfx_vcs.h"
+
+static const unsigned char *FindEmbeddedShaderVCS( const char *pShaderName, int &nOutSize )
+{
+	if ( !pShaderName )
+		return NULL;
+	if ( !V_stricmp( pShaderName, "modern_postfx_vs30" ) )
+	{
+		nOutSize = (int)sizeof( s_EmbeddedVCS_modern_postfx_vs30 );
+		return s_EmbeddedVCS_modern_postfx_vs30;
+	}
+	if ( !V_stricmp( pShaderName, "modern_postfx_ps30" ) )
+	{
+		nOutSize = (int)sizeof( s_EmbeddedVCS_modern_postfx_ps30 );
+		return s_EmbeddedVCS_modern_postfx_ps30;
+	}
+	return FindEmbeddedPBRShaderVCS( pShaderName, nOutSize );
+}
 #include "tier1/lzmaDecoder.h"
 #include "tier1/utlmap.h"
 
@@ -2594,7 +2612,7 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 		hFile = OpenFileAndLoadHeader( m_ShaderSymbolTable.String( pFileCache->m_Filename ), NULL );
 		if ( hFile == FILESYSTEM_INVALID_HANDLE )
 		{
-			pEmbeddedVCS = FindEmbeddedPBRShaderVCS( pName, nEmbeddedVCSSize );
+			pEmbeddedVCS = FindEmbeddedShaderVCS( pName, nEmbeddedVCSSize );
 			if ( !pEmbeddedVCS )
 			{
 				// shouldn't happen
@@ -2629,7 +2647,7 @@ bool CShaderManager::LoadAndCreateShaders( ShaderLookup_t &lookup, bool bVertexS
 			hFile = OpenFileAndLoadHeader( filename, pHeader );
 			if ( hFile == FILESYSTEM_INVALID_HANDLE )
 			{
-				pEmbeddedVCS = FindEmbeddedPBRShaderVCS( pName, nEmbeddedVCSSize );
+				pEmbeddedVCS = FindEmbeddedShaderVCS( pName, nEmbeddedVCSSize );
 				if ( pEmbeddedVCS && nEmbeddedVCSSize >= (int)sizeof( ShaderHeader_t ) )
 				{
 					memcpy( pHeader, pEmbeddedVCS, sizeof( ShaderHeader_t ) );

@@ -50,12 +50,13 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 		if ( params[BASETEXTURE]->IsDefined() )
 		{
 #ifdef POSIX
-			ImageFormat fmt = params[BASETEXTURE]->GetTextureValue()->GetImageFormat();
-			bool bSRGB;
-			if ( ( fmt == IMAGE_FORMAT_RGBA16161616F ) || ( fmt == IMAGE_FORMAT_RGBA16161616 ) )
-				bSRGB = false;
-			else
-				bSRGB = !params[LINEARREAD_BASETEXTURE]->IsDefined() || !params[LINEARREAD_BASETEXTURE]->GetIntValue();
+			bool bSRGB = !params[LINEARREAD_BASETEXTURE]->IsDefined() || !params[LINEARREAD_BASETEXTURE]->GetIntValue();
+			if ( params[BASETEXTURE]->IsTexture() )
+			{
+				ImageFormat fmt = params[BASETEXTURE]->GetTextureValue()->GetImageFormat();
+				if ( ( fmt == IMAGE_FORMAT_RGBA16161616F ) || ( fmt == IMAGE_FORMAT_RGBA16161616 ) )
+					bSRGB = false;
+			}
 			LoadTexture( BASETEXTURE, bSRGB ? TEXTUREFLAGS_SRGB : 0 );
 #else
 			LoadTexture( BASETEXTURE );
@@ -64,12 +65,13 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 		if ( params[TEXTURE1]->IsDefined() )
 		{
 #ifdef POSIX
-			ImageFormat fmt = params[TEXTURE1]->GetTextureValue()->GetImageFormat();
-			bool bSRGB;
-			if ( ( fmt == IMAGE_FORMAT_RGBA16161616F ) || ( fmt == IMAGE_FORMAT_RGBA16161616 ) )
-				bSRGB = false;
-			else
-				bSRGB = !params[LINEARREAD_TEXTURE1]->IsDefined() || !params[LINEARREAD_TEXTURE1]->GetIntValue();
+			bool bSRGB = !params[LINEARREAD_TEXTURE1]->IsDefined() || !params[LINEARREAD_TEXTURE1]->GetIntValue();
+			if ( params[TEXTURE1]->IsTexture() )
+			{
+				ImageFormat fmt = params[TEXTURE1]->GetTextureValue()->GetImageFormat();
+				if ( ( fmt == IMAGE_FORMAT_RGBA16161616F ) || ( fmt == IMAGE_FORMAT_RGBA16161616 ) )
+					bSRGB = false;
+			}
 			LoadTexture( TEXTURE1, bSRGB ? TEXTUREFLAGS_SRGB : 0 );
 #else
 			LoadTexture( TEXTURE1 );
@@ -78,12 +80,13 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 		if ( params[TEXTURE2]->IsDefined() )
 		{
 #ifdef POSIX
-			ImageFormat fmt = params[TEXTURE2]->GetTextureValue()->GetImageFormat();
-			bool bSRGB;
-			if ( ( fmt == IMAGE_FORMAT_RGBA16161616F ) || ( fmt == IMAGE_FORMAT_RGBA16161616 ) )
-				bSRGB = false;
-			else
-				bSRGB = !params[LINEARREAD_TEXTURE2]->IsDefined() || !params[LINEARREAD_TEXTURE2]->GetIntValue();
+			bool bSRGB = !params[LINEARREAD_TEXTURE2]->IsDefined() || !params[LINEARREAD_TEXTURE2]->GetIntValue();
+			if ( params[TEXTURE2]->IsTexture() )
+			{
+				ImageFormat fmt = params[TEXTURE2]->GetTextureValue()->GetImageFormat();
+				if ( ( fmt == IMAGE_FORMAT_RGBA16161616F ) || ( fmt == IMAGE_FORMAT_RGBA16161616 ) )
+					bSRGB = false;
+			}
 			LoadTexture( TEXTURE2, bSRGB ? TEXTUREFLAGS_SRGB : 0 );
 #else
 			LoadTexture( TEXTURE2 );
@@ -92,12 +95,13 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 		if ( params[TEXTURE3]->IsDefined() )
 		{
 #ifdef POSIX
-			ImageFormat fmt = params[TEXTURE3]->GetTextureValue()->GetImageFormat();
-			bool bSRGB;
-			if ( ( fmt == IMAGE_FORMAT_RGBA16161616F ) || ( fmt == IMAGE_FORMAT_RGBA16161616 ) )
-				bSRGB = false;
-			else
-				bSRGB = !params[LINEARREAD_TEXTURE3]->IsDefined() || !params[LINEARREAD_TEXTURE3]->GetIntValue();
+			bool bSRGB = !params[LINEARREAD_TEXTURE3]->IsDefined() || !params[LINEARREAD_TEXTURE3]->GetIntValue();
+			if ( params[TEXTURE3]->IsTexture() )
+			{
+				ImageFormat fmt = params[TEXTURE3]->GetTextureValue()->GetImageFormat();
+				if ( ( fmt == IMAGE_FORMAT_RGBA16161616F ) || ( fmt == IMAGE_FORMAT_RGBA16161616 ) )
+					bSRGB = false;
+			}
 			LoadTexture( TEXTURE3, bSRGB ? TEXTUREFLAGS_SRGB : 0 );
 #else
 			LoadTexture( TEXTURE3 );
@@ -177,10 +181,20 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 			pShaderShadow->EnableSRGBWrite( srgb_write );
 
 			// Pre-cache shaders
-			DECLARE_STATIC_VERTEX_SHADER( screenspaceeffect_vs20 );
-			SET_STATIC_VERTEX_SHADER_COMBO( X360APPCHOOSER, IS_PARAM_DEFINED( X360APPCHOOSER ) ? params[X360APPCHOOSER]->GetIntValue() : 0 );
-			vsh_forgot_to_set_static_X360APPCHOOSER = 0; // This is a dirty workaround to the shortcut [= 0] in the fxc
-			SET_STATIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+			const char *szPixShaderForVS = params[PIXSHADER]->GetStringValue();
+			size_t nPixLenForVS = szPixShaderForVS ? Q_strlen( szPixShaderForVS ) : 0;
+			bool bUseModernVS30 = ( nPixLenForVS > 5 ) && ( Q_stricmp( &szPixShaderForVS[nPixLenForVS - 5], "_ps30" ) == 0 );
+			if ( bUseModernVS30 )
+			{
+				pShaderShadow->SetVertexShader( "modern_postfx_vs30", 0 );
+			}
+			else
+			{
+				DECLARE_STATIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+				SET_STATIC_VERTEX_SHADER_COMBO( X360APPCHOOSER, IS_PARAM_DEFINED( X360APPCHOOSER ) ? params[X360APPCHOOSER]->GetIntValue() : 0 );
+				vsh_forgot_to_set_static_X360APPCHOOSER = 0; // This is a dirty workaround to the shortcut [= 0] in the fxc
+				SET_STATIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+			}
 
 			if (params[DISABLE_COLOR_WRITES]->GetIntValue())
 			{
@@ -305,8 +319,14 @@ BEGIN_VS_SHADER_FLAGS( screenspace_general_dx9, "Help for screenspace_general", 
 			pShaderAPI->SetVertexShaderIndex( 0 );
 			pShaderAPI->SetPixelShaderIndex( 0 );
 
-			DECLARE_DYNAMIC_VERTEX_SHADER( screenspaceeffect_vs20 );
-			SET_DYNAMIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+			const char *szPixShaderDyn = params[PIXSHADER]->GetStringValue();
+			size_t nPixLenDyn = szPixShaderDyn ? Q_strlen( szPixShaderDyn ) : 0;
+			bool bUseModernVS30Dyn = ( nPixLenDyn > 5 ) && ( Q_stricmp( &szPixShaderDyn[nPixLenDyn - 5], "_ps30" ) == 0 );
+			if ( !bUseModernVS30Dyn )
+			{
+				DECLARE_DYNAMIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+				SET_DYNAMIC_VERTEX_SHADER( screenspaceeffect_vs20 );
+			}
 		}
 		Draw();
 	}
