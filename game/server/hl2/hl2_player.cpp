@@ -2935,6 +2935,12 @@ bool CHL2_Player::ClientCommand( const CCommand &args )
 //-----------------------------------------------------------------------------
 void CHL2_Player::PlayerUse ( void )
 {
+	// Suppress HL2 +use interaction/pickup while the physgun is holding an
+	// object so E cleanly controls physgun rotation and push/pull.
+	extern bool Physgun_ServerIsHolding( CBasePlayer *pPlayer );
+	if ( Physgun_ServerIsHolding( this ) )
+		return;
+
 	// Was use pressed or released?
 	if ( ! ((m_nButtons | m_afButtonPressed | m_afButtonReleased) & IN_USE) )
 		return;

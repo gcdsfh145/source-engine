@@ -679,8 +679,19 @@ void CInput::MouseMove( CUserCmd *cmd )
 		// Let the client mode at the mouse input before it's used
 		g_pClientMode->OverrideMouseInput( &mouse_x, &mouse_y );
 
-		// Add mouse X/Y movement to cmd
-		ApplyMouse( viewangles, cmd, mouse_x, mouse_y );
+		extern bool Physgun_MouseRotate( void );
+		if ( Physgun_MouseRotate() )
+		{
+			// While holding E with the physgun, freeze the camera and forward
+			// raw mouse deltas so the server rotates the held object in view space.
+			cmd->mousedx = (short)clamp( mx, -32000.0f, 32000.0f );
+			cmd->mousedy = (short)clamp( my, -32000.0f, 32000.0f );
+		}
+		else
+		{
+			// Add mouse X/Y movement to cmd
+			ApplyMouse( viewangles, cmd, mouse_x, mouse_y );
+		}
 
 		// Re-center the mouse.
 		ResetMouse();

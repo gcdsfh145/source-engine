@@ -157,6 +157,16 @@ void CInput::TouchScale( float &dx, float &dy )
 
 void CInput::ApplyTouch( QAngle &viewangles, CUserCmd *cmd, float dx, float dy )
 {
+	extern bool Physgun_MouseRotate( void );
+	if ( Physgun_MouseRotate() )
+	{
+		// Freeze camera on Android touch drag while holding Use (E) with the
+		// physgun, scaling degrees to match physgun_rotation_sensitivity (0.05).
+		cmd->mousedx = (short)clamp( dx * 20.0f, -32000.0f, 32000.0f );
+		cmd->mousedy = (short)clamp( dy * 20.0f, -32000.0f, 32000.0f );
+		return;
+	}
+
 	viewangles[YAW] -= dx;
 	viewangles[PITCH] += dy;
 	cmd->mousedx = dx;

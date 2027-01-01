@@ -245,7 +245,8 @@ set(_SE_MOD_SOURCES
     hl2/c_waterbullet.cpp
     hl2/c_weapon__stubs_hl2.cpp
     hl2/c_weapon_crossbow.cpp
-    hl2/c_weapon_gravitygun.cpp
+    ../shared/hl2/weapon_physgun.cpp
+    c_physgun_beam.cpp
     hl2/c_weapon_physcannon.cpp
     hl2/c_weapon_stunstick.cpp
     hl2/clientmode_hlnormal.cpp

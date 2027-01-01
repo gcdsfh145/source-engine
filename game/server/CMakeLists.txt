@@ -325,7 +325,9 @@ set(_SE_MOD_SOURCES
     pathtrack.cpp
     phys_controller.cpp
     physconstraint.cpp
-    physgun.cpp
+    ../shared/hl2/weapon_physgun.cpp
+    physgun_beam.cpp
+    sandbox_tools.cpp
     physics.cpp
     physics_bone_follower.cpp
     physics_cannister.cpp
