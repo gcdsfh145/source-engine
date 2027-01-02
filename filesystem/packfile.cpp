@@ -1125,3 +1125,364 @@ void CLZMAZipPackFileHandle::Reset()
 	m_ReadBuffer.SeekGet( CUtlBuffer::SEEK_HEAD, 0 );
 	m_ReadBuffer.SeekPut( CUtlBuffer::SEEK_HEAD, 0 );
 }
+
+
+//=============================================================================
+// Direct Garry's Mod Workshop (.gma / GMAD) Pack File Implementation
+// Streams files directly out of .gma archives with zero disk extraction.
+//=============================================================================
+static void NormalizeGmaPath( const char *in, char *out, int outSize )
+{
+	if ( !in || !out || outSize <= 0 )
+		return;
+	while ( *in == '/' || *in == '\\' )
+		++in;
+	int j = 0;
+	for ( int i = 0; in[i] && j < outSize - 1; ++i )
+	{
+		char c = in[i];
+		if ( c == '\\' ) c = '/';
+		if ( c == '/' && j > 0 && out[j - 1] == '/' )
+			continue;
+		if ( c >= 'A' && c <= 'Z' )
+			c = (char)( c - 'A' + 'a' );
+		out[j++] = c;
+	}
+	out[j] = '\0';
+}
+
+bool CGmaPackFile::ReadCString( CBaseFileSystem *fs, FILE *fp, char *buf, int maxLen )
+{
+	int n = 0;
+	while ( true )
+	{
+		char ch = 0;
+		if ( fs->FS_fread( &ch, 1, 1, fp ) != 1 )
+			return false;
+		if ( ch == '\0' )
+			break;
+		if ( n < maxLen - 1 )
+			buf[n++] = ch;
+	}
+	buf[n] = '\0';
+	return true;
+}
+
+CGmaPackFileHandle::CGmaPackFileHandle( CGmaPackFile *pOwner, int64 nBase, unsigned int nLength, unsigned int nIndex )
+	: m_pOwner( pOwner ), m_nBase( nBase ), m_nLength( nLength ), m_nIndex( nIndex ), m_nFilePointer( 0 )
+{
+	if ( m_pOwner )
+		m_pOwner->AddRef();
+}
+
+CGmaPackFileHandle::~CGmaPackFileHandle()
+{
+	if ( m_pOwner )
+	{
+		m_pOwner->m_mutex.Lock();
+		if ( m_pOwner->m_nOpenFiles > 0 )
+			--m_pOwner->m_nOpenFiles;
+		m_pOwner->m_mutex.Unlock();
+		m_pOwner->Release();
+	}
+}
+
+int CGmaPackFileHandle::Read( void *pBuffer, int nDestSize, int nBytes )
+{
+	if ( !m_pOwner || nBytes <= 0 || m_nFilePointer >= m_nLength )
+		return 0;
+	if ( (unsigned int)nBytes > m_nLength - m_nFilePointer )
+		nBytes = (int)( m_nLength - m_nFilePointer );
+	int got = m_pOwner->ReadFromPack( (int)m_nIndex, pBuffer, nDestSize, nBytes, m_nBase + m_nFilePointer );
+	if ( got > 0 )
+		m_nFilePointer += (unsigned int)got;
+	return got;
+}
+
+int CGmaPackFileHandle::Seek( int nOffset, int nWhence )
+{
+	int64 nextPos = m_nFilePointer;
+	if ( nWhence == SEEK_SET )
+		nextPos = nOffset;
+	else if ( nWhence == SEEK_CUR )
+		nextPos += nOffset;
+	else if ( nWhence == SEEK_END )
+		nextPos = (int64)m_nLength + nOffset;
+	if ( nextPos < 0 ) nextPos = 0;
+	if ( nextPos > (int64)m_nLength ) nextPos = m_nLength;
+	m_nFilePointer = (unsigned int)nextPos;
+	return (int)m_nFilePointer;
+}
+
+int CGmaPackFileHandle::GetSectorSize()
+{
+	return m_pOwner ? m_pOwner->GetSectorSize() : 2048;
+}
+
+CGmaPackFile::CGmaPackFile( CBaseFileSystem *fs )
+{
+	m_fs = fs;
+	m_bIsMapPath = false;
+}
+
+CGmaPackFile::~CGmaPackFile()
+{
+}
+
+bool CGmaPackFile::Prepare( int64 fileLen, int64 nFileOfs )
+{
+	if ( !m_fs || !m_hPackFileHandleFS )
+		return false;
+
+	m_FileLength = fileLen;
+	m_nBaseOffset = nFileOfs;
+	m_Entries.RemoveAll();
+	m_Lookup.Purge();
+
+	m_fs->FS_fseek( m_hPackFileHandleFS, nFileOfs, FILESYSTEM_SEEK_HEAD );
+
+	char magic[4];
+	if ( m_fs->FS_fread( magic, 4, 4, m_hPackFileHandleFS ) != 4 || memcmp( magic, "GMAD", 4 ) != 0 )
+		return false;
+
+	unsigned char version = 0;
+	uint64 steamId = 0, timestamp = 0;
+	if ( m_fs->FS_fread( &version, 1, 1, m_hPackFileHandleFS ) != 1 ) return false;
+	if ( m_fs->FS_fread( &steamId, 8, 8, m_hPackFileHandleFS ) != 8 ) return false;
+	if ( m_fs->FS_fread( &timestamp, 8, 8, m_hPackFileHandleFS ) != 8 ) return false;
+
+	char skipBuf[1024];
+	if ( version > 1 )
+	{
+		while ( true )
+		{
+			if ( !ReadCString( m_fs, m_hPackFileHandleFS, skipBuf, sizeof( skipBuf ) ) )
+				return false;
+			if ( skipBuf[0] == '\0' )
+				break;
+		}
+	}
+
+	// Name, Description, Author, AddonVersion
+	char addonName[256] = "";
+	if ( !ReadCString( m_fs, m_hPackFileHandleFS, addonName, sizeof( addonName ) ) ) return false;
+	if ( !ReadCString( m_fs, m_hPackFileHandleFS, skipBuf, sizeof( skipBuf ) ) ) return false;
+	if ( !ReadCString( m_fs, m_hPackFileHandleFS, skipBuf, sizeof( skipBuf ) ) ) return false;
+	int32 addonVer = 0;
+	if ( m_fs->FS_fread( &addonVer, 4, 4, m_hPackFileHandleFS ) != 4 ) return false;
+
+	// Directory table
+	int64 relOffset = 0;
+	while ( true )
+	{
+		uint32 fileNum = 0;
+		if ( m_fs->FS_fread( &fileNum, 4, 4, m_hPackFileHandleFS ) != 4 )
+			return false;
+		if ( fileNum == 0 )
+			break;
+
+		char rawPath[MAX_PATH];
+		if ( !ReadCString( m_fs, m_hPackFileHandleFS, rawPath, sizeof( rawPath ) ) )
+			return false;
+
+		int64 fsize = 0;
+		uint32 crc = 0;
+		if ( m_fs->FS_fread( &fsize, 8, 8, m_hPackFileHandleFS ) != 8 ) return false;
+		if ( m_fs->FS_fread( &crc, 4, 4, m_hPackFileHandleFS ) != 4 ) return false;
+		if ( fsize < 0 )
+			return false;
+
+		char normPath[MAX_PATH];
+		NormalizeGmaPath( rawPath, normPath, sizeof( normPath ) );
+		if ( normPath[0] && !strstr( normPath, ".." ) )
+		{
+			int idx = m_Entries.AddToTail();
+			m_Entries[idx].name = normPath;
+			m_Entries[idx].offset = relOffset; // shifted by dataBase below
+			m_Entries[idx].size = (unsigned int)fsize;
+			m_Lookup.Insert( normPath, idx );
+		}
+		relOffset += fsize;
+	}
+
+	int64 dataBase = m_fs->FS_ftell( m_hPackFileHandleFS );
+	for ( int i = 0; i < m_Entries.Count(); ++i )
+		m_Entries[i].offset += dataBase;
+
+	Msg( "[GMod GMA] Mounted '%s' directly (%d files, zero extraction)\n",
+		addonName[0] ? addonName : m_ZipName.Get(), m_Entries.Count() );
+	return true;
+}
+
+int CGmaPackFile::FindEntryIndex( const char *pFileName ) const
+{
+	if ( !pFileName || !pFileName[0] )
+		return -1;
+	char normPath[MAX_PATH];
+	NormalizeGmaPath( pFileName, normPath, sizeof( normPath ) );
+	int dictIdx = m_Lookup.Find( normPath );
+	if ( dictIdx == m_Lookup.InvalidIndex() )
+		return -1;
+	return m_Lookup[dictIdx];
+}
+
+bool CGmaPackFile::ContainsFile( const char *pFileName )
+{
+	return FindEntryIndex( pFileName ) >= 0;
+}
+
+bool CGmaPackFile::IndexToFilename( int nIndex, char *buffer, int nBufferSize )
+{
+	if ( nIndex >= 0 && nIndex < m_Entries.Count() )
+	{
+		Q_strncpy( buffer, m_Entries[nIndex].name.Get(), nBufferSize );
+		return true;
+	}
+	Q_strncpy( buffer, "unknown", nBufferSize );
+	return false;
+}
+
+CFileHandle *CGmaPackFile::OpenFile( const char *pFileName, const char *pOptions )
+{
+	int idx = FindEntryIndex( pFileName );
+	if ( idx < 0 )
+		return NULL;
+
+	m_mutex.Lock();
+	if ( !m_hPackFileHandleFS )
+		m_hPackFileHandleFS = m_fs->Trace_FOpen( m_ZipName.Get(), "rb", 0, NULL );
+	if ( !m_hPackFileHandleFS )
+	{
+		m_mutex.Unlock();
+		return NULL;
+	}
+	++m_nOpenFiles;
+	m_mutex.Unlock();
+
+	const GmaEntry_t &e = m_Entries[idx];
+	CGmaPackFileHandle *ph = new CGmaPackFileHandle( this, e.offset, e.size, (unsigned int)idx );
+	CFileHandle *fh = new CFileHandle( m_fs );
+	fh->m_pPackFileHandle = ph;
+	fh->m_nLength = e.size;
+	fh->m_type = ( pOptions && strstr( pOptions, "b" ) ) ? FT_PACK_BINARY : FT_PACK_TEXT;
+#if !defined( _RETAIL )
+	fh->SetName( pFileName );
+#endif
+	return fh;
+}
+
+int CGmaPackFile::ReadFromPack( int nIndex, void *pBuffer, int nDestBytes, int nBytes, int64 nOffset )
+{
+	(void)nIndex;
+	if ( !m_fs || !pBuffer || nBytes <= 0 )
+		return 0;
+	AUTO_LOCK( m_mutex );
+	if ( !m_hPackFileHandleFS )
+		m_hPackFileHandleFS = m_fs->Trace_FOpen( m_ZipName.Get(), "rb", 0, NULL );
+	if ( !m_hPackFileHandleFS )
+		return 0;
+	m_fs->FS_fseek( m_hPackFileHandleFS, nOffset, FILESYSTEM_SEEK_HEAD );
+	return (int)m_fs->FS_fread( pBuffer, nDestBytes, nBytes, m_hPackFileHandleFS );
+}
+
+static bool GmaWildcardMatch( const char *pattern, const char *str )
+{
+	if ( !pattern || !str )
+		return false;
+	if ( !pattern[0] || !strcmp( pattern, "*" ) || !strcmp( pattern, "*.*" ) )
+		return true;
+	const char *p = pattern, *s = str, *starP = NULL, *starS = NULL;
+	while ( *s )
+	{
+		if ( *p == '?' || tolower( (unsigned char)*p ) == tolower( (unsigned char)*s ) )
+		{
+			++p; ++s;
+		}
+		else if ( *p == '*' )
+		{
+			starP = p++;
+			starS = s;
+		}
+		else if ( starP )
+		{
+			p = starP + 1;
+			s = ++starS;
+		}
+		else
+		{
+			return false;
+		}
+	}
+	while ( *p == '*' ) ++p;
+	return *p == '\0';
+}
+
+void CGmaPackFile::GetFileAndDirLists( const char *pRawWildCard, CUtlStringList &outDirnames, CUtlStringList &outFilenames, bool bSortedOutput )
+{
+	if ( !pRawWildCard || !pRawWildCard[0] )
+		return;
+
+	char normWild[MAX_PATH];
+	NormalizeGmaPath( pRawWildCard, normWild, sizeof( normWild ) );
+
+	// Split directory prefix and filename pattern
+	char dirPrefix[MAX_PATH] = "";
+	const char *pattern = normWild;
+	const char *lastSlash = strrchr( normWild, '/' );
+	if ( lastSlash )
+	{
+		size_t dlen = (size_t)( lastSlash - normWild + 1 );
+		if ( dlen >= sizeof( dirPrefix ) ) dlen = sizeof( dirPrefix ) - 1;
+		memcpy( dirPrefix, normWild, dlen );
+		dirPrefix[dlen] = '\0';
+		pattern = lastSlash + 1;
+	}
+	size_t dirPrefixLen = strlen( dirPrefix );
+
+	CUtlDict< int, int > seenDirs;
+	CUtlDict< int, int > seenFiles;
+
+	for ( int i = 0; i < m_Entries.Count(); ++i )
+	{
+		const char *entryPath = m_Entries[i].name.Get();
+		if ( dirPrefixLen > 0 && strncmp( entryPath, dirPrefix, dirPrefixLen ) != 0 )
+			continue;
+
+		const char *rest = entryPath + dirPrefixLen;
+		if ( !rest[0] )
+			continue;
+
+		const char *slash = strchr( rest, '/' );
+		if ( slash )
+		{
+			// Immediate subdirectory under dirPrefix
+			char subDir[MAX_PATH];
+			size_t slen = (size_t)( slash - rest );
+			if ( slen > 0 && slen < sizeof( subDir ) )
+			{
+				memcpy( subDir, rest, slen );
+				subDir[slen] = '\0';
+				if ( GmaWildcardMatch( pattern, subDir ) && seenDirs.Find( subDir ) == seenDirs.InvalidIndex() )
+				{
+					seenDirs.Insert( subDir, 1 );
+					outDirnames.CopyAndAddToTail( subDir );
+				}
+			}
+		}
+		else
+		{
+			// Direct file under dirPrefix
+			if ( GmaWildcardMatch( pattern, rest ) && seenFiles.Find( rest ) == seenFiles.InvalidIndex() )
+			{
+				seenFiles.Insert( rest, 1 );
+				outFilenames.CopyAndAddToTail( rest );
+			}
+		}
+	}
+
+	if ( bSortedOutput )
+	{
+		outDirnames.Sort( &CUtlStringList::SortFunc );
+		outFilenames.Sort( &CUtlStringList::SortFunc );
+	}
+}

@@ -2074,12 +2074,29 @@ void CBaseCombatCharacter::SetLightingOriginRelative( CBaseEntity *pLightingOrig
 void CBaseCombatCharacter::Weapon_Equip( CBaseCombatWeapon *pWeapon )
 {
 	// Add the weapon to my weapon inventory
+	bool bPlaced = false;
 	for (int i=0;i<MAX_WEAPONS;i++) 
 	{
 		if (!m_hMyWeapons[i]) 
 		{
 			m_hMyWeapons.Set( i, pWeapon );
+			bPlaced = true;
 			break;
+		}
+	}
+	// If inventory is full (e.g. from GMod SWEPs), make room for vanilla weapons by evicting an inactive lua_weapon
+	if ( !bPlaced && pWeapon && Q_stricmp( pWeapon->GetClassname(), "lua_weapon" ) != 0 )
+	{
+		for ( int i = 0; i < MAX_WEAPONS; i++ )
+		{
+			CBaseCombatWeapon *pExisting = m_hMyWeapons[i].Get();
+			if ( pExisting && pExisting != GetActiveWeapon() && !Q_stricmp( pExisting->GetClassname(), "lua_weapon" ) )
+			{
+				UTIL_Remove( pExisting );
+				m_hMyWeapons.Set( i, pWeapon );
+				bPlaced = true;
+				break;
+			}
 		}
 	}
 

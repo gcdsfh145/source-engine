@@ -14,8 +14,11 @@
 	#define O_EXLOCK 0
 	#include <sys/types.h>
 	#include <sys/stat.h>
+	#include <dirent.h>
 	#include <fcntl.h>
 	#include <locale.h>
+	#include <string>
+	#include <vector>
 #elif defined ( _X360 )
 #else
 #error
@@ -48,6 +51,7 @@
 #include "vstdlib/iprocessutils.h"
 #include "video/ivideoservices.h"
 #include "tier1/tier1.h"
+#include "tier1/lzmaDecoder.h"
 #include "tier2/tier2.h"
 #include "tier3/tier3.h"
 #include "p4lib/ip4.h"
@@ -765,6 +769,439 @@ bool CSourceAppSystemGroup::Create()
 	return true;
 }
 
+#ifdef POSIX
+namespace
+{
+	struct GmaFileEntry_t
+	{
+		std::string relPath;
+		int64_t     size;
+	};
+
+	static bool GmaReadCString( FILE *fp, std::string &out )
+	{
+		out.clear();
+		int c;
+		while ( ( c = fgetc( fp ) ) != EOF )
+		{
+			if ( c == '\0' )
+				return true;
+			out.push_back( (char)c );
+			if ( out.size() > 4096 )
+				return false;
+		}
+		return false;
+	}
+
+	static void EnsureDirTreePosix( const std::string &dirPath )
+	{
+		std::string cur;
+		cur.reserve( dirPath.size() );
+		for ( size_t i = 0; i < dirPath.size(); ++i )
+		{
+			char c = dirPath[i];
+			cur.push_back( c );
+			if ( c == '/' && cur.size() > 1 )
+				mkdir( cur.c_str(), 0755 );
+		}
+		if ( !cur.empty() )
+			mkdir( cur.c_str(), 0755 );
+	}
+
+	static bool ExtractGmaArchiveIfNeeded( const std::string &gmaPath, const std::string &outDir )
+	{
+		struct stat st;
+		if ( stat( gmaPath.c_str(), &st ) != 0 )
+			return false;
+
+		char expectedStamp[96];
+		V_snprintf( expectedStamp, sizeof( expectedStamp ), "%lld:%lld", (long long)st.st_size, (long long)st.st_mtime );
+
+		std::string stampPath = outDir + "/.gma_stamp";
+		if ( FILE *sf = fopen( stampPath.c_str(), "rb" ) )
+		{
+			char diskStamp[96] = { 0 };
+			size_t n = fread( diskStamp, 1, sizeof( diskStamp ) - 1, sf );
+			fclose( sf );
+			diskStamp[n] = '\0';
+			if ( strcmp( diskStamp, expectedStamp ) == 0 )
+				return true; // Already extracted and up-to-date
+		}
+
+		FILE *fp = fopen( gmaPath.c_str(), "rb" );
+		if ( !fp )
+			return false;
+
+		char magic[4];
+		if ( fread( magic, 1, 4, fp ) != 4 || memcmp( magic, "GMAD", 4 ) != 0 )
+		{
+			fclose( fp );
+			return false;
+		}
+
+		unsigned char version = 0;
+		uint64_t steamId = 0, timestamp = 0;
+		if ( fread( &version, 1, 1, fp ) != 1 ||
+		     fread( &steamId, 8, 1, fp ) != 1 ||
+		     fread( &timestamp, 8, 1, fp ) != 1 )
+		{
+			fclose( fp );
+			return false;
+		}
+
+		if ( version > 1 )
+		{
+			std::string req;
+			while ( GmaReadCString( fp, req ) && !req.empty() ) {}
+		}
+
+		std::string addonName, addonDesc, addonAuthor;
+		int32_t addonVer = 0;
+		if ( !GmaReadCString( fp, addonName ) ||
+		     !GmaReadCString( fp, addonDesc ) ||
+		     !GmaReadCString( fp, addonAuthor ) ||
+		     fread( &addonVer, 4, 1, fp ) != 1 )
+		{
+			fclose( fp );
+			return false;
+		}
+
+		std::vector< GmaFileEntry_t > entries;
+		while ( true )
+		{
+			uint32_t fileNum = 0;
+			if ( fread( &fileNum, 4, 1, fp ) != 1 )
+			{
+				fclose( fp );
+				return false;
+			}
+			if ( fileNum == 0 )
+				break;
+
+			GmaFileEntry_t e;
+			uint32_t crc = 0;
+			if ( !GmaReadCString( fp, e.relPath ) ||
+			     fread( &e.size, 8, 1, fp ) != 1 ||
+			     fread( &crc, 4, 1, fp ) != 1 )
+			{
+				fclose( fp );
+				return false;
+			}
+			if ( e.size < 0 || e.size > ( 256LL * 1024 * 1024 ) )
+			{
+				fclose( fp );
+				return false;
+			}
+			entries.push_back( e );
+		}
+
+		EnsureDirTreePosix( outDir );
+		std::vector< unsigned char > copyBuf( 65536 );
+		int extractedCount = 0;
+
+		for ( size_t i = 0; i < entries.size(); ++i )
+		{
+			const GmaFileEntry_t &e = entries[i];
+			// Normalize slashes and block path traversal
+			std::string rel = e.relPath;
+			for ( size_t k = 0; k < rel.size(); ++k )
+			{
+				if ( rel[k] == '\\' ) rel[k] = '/';
+			}
+			bool bSafe = !rel.empty() && rel[0] != '/' && rel.find( ".." ) == std::string::npos;
+
+			if ( !bSafe )
+			{
+				fseeko( fp, (off_t)e.size, SEEK_CUR );
+				continue;
+			}
+
+			std::string fullOut = outDir + "/" + rel;
+			size_t lastSlash = fullOut.find_last_of( '/' );
+			if ( lastSlash != std::string::npos )
+				EnsureDirTreePosix( fullOut.substr( 0, lastSlash ) );
+
+			FILE *outFp = fopen( fullOut.c_str(), "wb" );
+			int64_t remaining = e.size;
+			while ( remaining > 0 )
+			{
+				size_t chunk = ( remaining > (int64_t)copyBuf.size() ) ? copyBuf.size() : (size_t)remaining;
+				size_t got = fread( copyBuf.data(), 1, chunk, fp );
+				if ( got == 0 )
+					break;
+				if ( outFp )
+					fwrite( copyBuf.data(), 1, got, outFp );
+				remaining -= (int64_t)got;
+			}
+			if ( outFp )
+			{
+				fclose( outFp );
+				++extractedCount;
+			}
+		}
+
+		fclose( fp );
+
+		if ( FILE *sf = fopen( stampPath.c_str(), "wb" ) )
+		{
+			fwrite( expectedStamp, 1, strlen( expectedStamp ), sf );
+			fclose( sf );
+		}
+		Msg( "[GMod Compat] Extracted GMA '%s' (%d files) -> %s\n", addonName.c_str(), extractedCount, outDir.c_str() );
+		return true;
+	}
+
+	// Resolves raw GMAD or LZMA-compressed Steam Workshop .gma/.bin to a mountable GMAD path.
+	// Uncompressed GMAD files are mounted directly with zero extraction; LZMA-compressed
+	// Workshop files are streaming-decompressed once into <addons>/.gma_cache/ (zero RAM spike).
+	static bool EnsureMountableGma( const std::string &srcPath, const std::string &cacheDir, std::string &outPath )
+	{
+		struct stat st;
+		if ( stat( srcPath.c_str(), &st ) != 0 || st.st_size < 16 )
+			return false;
+
+		FILE *fp = fopen( srcPath.c_str(), "rb" );
+		if ( !fp )
+			return false;
+
+		unsigned char hdr[13] = { 0 };
+		size_t got = fread( hdr, 1, sizeof( hdr ), fp );
+		if ( got >= 4 && memcmp( hdr, "GMAD", 4 ) == 0 )
+		{
+			fclose( fp );
+			outPath = srcPath;
+			return true;
+		}
+
+		// Check standard 13-byte LZMA header: props[5] (props[0] < 9*5*5=225) + uint64 origSize
+		if ( got < 13 || hdr[0] >= 225 )
+		{
+			fclose( fp );
+			return false;
+		}
+
+		uint64_t origSize = 0;
+		memcpy( &origSize, hdr + 5, 8 );
+		uint64_t compSize = (uint64_t)st.st_size - 13;
+		if ( origSize < 32 || origSize > ( 1024ULL * 1024 * 1024 ) || compSize == 0 || compSize > ( 1024ULL * 1024 * 1024 ) )
+		{
+			fclose( fp );
+			return false;
+		}
+
+		// Deterministic cache filename keyed by basename + size + mtime
+		size_t slash = srcPath.find_last_of( '/' );
+		std::string stem = ( slash != std::string::npos ) ? srcPath.substr( slash + 1 ) : srcPath;
+		for ( size_t i = 0; i < stem.size(); ++i )
+		{
+			char c = stem[i];
+			if ( !( ( c >= 'a' && c <= 'z' ) || ( c >= 'A' && c <= 'Z' ) || ( c >= '0' && c <= '9' ) || c == '_' || c == '-' ) )
+				stem[i] = '_';
+		}
+
+		EnsureDirTreePosix( cacheDir );
+		char cachedName[512];
+		V_snprintf( cachedName, sizeof( cachedName ), "%s/%s_%lld_%lld.gma",
+		            cacheDir.c_str(), stem.c_str(), (long long)st.st_size, (long long)st.st_mtime );
+
+		struct stat cst;
+		if ( stat( cachedName, &cst ) == 0 && (uint64_t)cst.st_size == origSize )
+		{
+			if ( FILE *cf = fopen( cachedName, "rb" ) )
+			{
+				char cmagic[4] = { 0 };
+				bool ok = ( fread( cmagic, 1, 4, cf ) == 4 && memcmp( cmagic, "GMAD", 4 ) == 0 );
+				fclose( cf );
+				if ( ok )
+				{
+					fclose( fp );
+					outPath = cachedName;
+					return true;
+				}
+			}
+		}
+
+		Msg( "[GMod GMA] Decompressing LZMA Workshop archive '%s' (%.1f MB -> %.1f MB)...\n",
+		     srcPath.c_str(), (double)st.st_size / ( 1024.0 * 1024.0 ), (double)origSize / ( 1024.0 * 1024.0 ) );
+
+		std::string tmpPath = std::string( cachedName ) + ".tmp";
+		FILE *outFp = fopen( tmpPath.c_str(), "wb" );
+		if ( !outFp )
+		{
+			fclose( fp );
+			return false;
+		}
+
+		lzma_header_t vhdr;
+		vhdr.id = LZMA_ID;
+		vhdr.actualSize = (unsigned int)origSize;
+		vhdr.lzmaSize = (unsigned int)compSize;
+		memcpy( vhdr.properties, hdr, 5 );
+
+		CLZMAStream stream;
+		std::vector< unsigned char > inBuf( 65536 );
+		std::vector< unsigned char > outBuf( 262144 );
+
+		// Feed synthetic 17-byte Valve lzma_header_t first, followed by raw LZMA payload
+		size_t inCarry = sizeof( vhdr );
+		memcpy( inBuf.data(), &vhdr, sizeof( vhdr ) );
+
+		uint64_t totalWritten = 0;
+		bool checkedMagic = false;
+		bool ok = true;
+
+		while ( ok && totalWritten < origSize )
+		{
+			if ( inCarry < inBuf.size() )
+			{
+				size_t nRead = fread( inBuf.data() + inCarry, 1, inBuf.size() - inCarry, fp );
+				inCarry += nRead;
+			}
+			if ( inCarry == 0 )
+				break;
+
+			unsigned int compConsumed = 0;
+			unsigned int outProduced = 0;
+			if ( !stream.Read( inBuf.data(), (unsigned int)inCarry, outBuf.data(), (unsigned int)outBuf.size(), compConsumed, outProduced ) )
+			{
+				ok = false;
+				break;
+			}
+
+			if ( outProduced > 0 )
+			{
+				if ( !checkedMagic )
+				{
+					if ( outProduced < 4 || memcmp( outBuf.data(), "GMAD", 4 ) != 0 )
+					{
+						ok = false;
+						break;
+					}
+					checkedMagic = true;
+				}
+				if ( fwrite( outBuf.data(), 1, outProduced, outFp ) != outProduced )
+				{
+					ok = false;
+					break;
+				}
+				totalWritten += outProduced;
+			}
+
+			if ( compConsumed > 0 && compConsumed <= inCarry )
+			{
+				inCarry -= compConsumed;
+				if ( inCarry > 0 )
+					memmove( inBuf.data(), inBuf.data() + compConsumed, inCarry );
+			}
+			else if ( compConsumed == 0 && outProduced == 0 )
+			{
+				ok = false;
+				break;
+			}
+		}
+
+		fclose( fp );
+		fclose( outFp );
+
+		if ( ok && checkedMagic && totalWritten == origSize )
+		{
+			rename( tmpPath.c_str(), cachedName );
+			outPath = cachedName;
+			return true;
+		}
+
+		remove( tmpPath.c_str() );
+		Warning( "[GMod GMA] Failed to decompress '%s' (wrote %llu/%llu bytes)\n",
+		         srcPath.c_str(), (unsigned long long)totalWritten, (unsigned long long)origSize );
+		return false;
+	}
+
+	static void MountGModAddonsInDir( IFileSystem *pFS, const char *pszAddonsDir )
+	{
+		if ( !pFS || !pszAddonsDir || !pszAddonsDir[0] )
+			return;
+
+		DIR *pDir = opendir( pszAddonsDir );
+		if ( !pDir )
+			return;
+
+		std::string base( pszAddonsDir );
+		while ( base.size() > 1 && base.back() == '/' )
+			base.pop_back();
+		std::string cacheDir = base + "/.gma_cache";
+
+		int nMounted = 0;
+		for ( dirent *ent = NULL; ( ent = readdir( pDir ) ) != NULL; )
+		{
+			if ( ent->d_name[0] == '.' )
+				continue;
+			if ( V_stricmp( ent->d_name, "_gma_cache" ) == 0 )
+				continue;
+
+			std::string fullPath = base + "/" + ent->d_name;
+			struct stat st;
+			if ( stat( fullPath.c_str(), &st ) != 0 )
+				continue;
+
+			if ( S_ISDIR( st.st_mode ) )
+			{
+				pFS->AddSearchPath( fullPath.c_str(), "GAME", PATH_ADD_TO_HEAD );
+				++nMounted;
+				// Also mount any .gma/.bin/.vpk placed inside a workshop subfolder
+				if ( DIR *subDir = opendir( fullPath.c_str() ) )
+				{
+					for ( dirent *sub = NULL; ( sub = readdir( subDir ) ) != NULL; )
+					{
+						if ( sub->d_name[0] == '.' ) continue;
+						size_t slen = strlen( sub->d_name );
+						std::string subPath = fullPath + "/" + sub->d_name;
+						if ( slen > 4 && ( V_stricmp( sub->d_name + slen - 4, ".gma" ) == 0 ||
+						                   V_stricmp( sub->d_name + slen - 4, ".bin" ) == 0 ) )
+						{
+							std::string mountPath;
+							if ( EnsureMountableGma( subPath, cacheDir, mountPath ) )
+							{
+								pFS->AddSearchPath( mountPath.c_str(), "GAME", PATH_ADD_TO_HEAD );
+								++nMounted;
+							}
+						}
+						else if ( slen > 4 && V_stricmp( sub->d_name + slen - 4, ".vpk" ) == 0 )
+						{
+							pFS->AddSearchPath( subPath.c_str(), "GAME", PATH_ADD_TO_HEAD );
+							++nMounted;
+						}
+					}
+					closedir( subDir );
+				}
+			}
+			else if ( S_ISREG( st.st_mode ) )
+			{
+				size_t len = strlen( ent->d_name );
+				if ( len > 4 && ( V_stricmp( ent->d_name + len - 4, ".gma" ) == 0 ||
+				                  V_stricmp( ent->d_name + len - 4, ".bin" ) == 0 ) )
+				{
+					std::string mountPath;
+					if ( EnsureMountableGma( fullPath, cacheDir, mountPath ) )
+					{
+						pFS->AddSearchPath( mountPath.c_str(), "GAME", PATH_ADD_TO_HEAD );
+						++nMounted;
+					}
+				}
+				else if ( len > 4 && V_stricmp( ent->d_name + len - 4, ".vpk" ) == 0 )
+				{
+					pFS->AddSearchPath( fullPath.c_str(), "GAME", PATH_ADD_TO_HEAD );
+					++nMounted;
+				}
+			}
+		}
+
+		closedir( pDir );
+		if ( nMounted > 0 )
+			Msg( "[GMod Compat] Mounted %d addon(s) from %s\n", nMounted, base.c_str() );
+	}
+}
+#endif
+
 bool CSourceAppSystemGroup::PreInit()
 {
 	if ( !CommandLine()->FindParm( "-nolog" ) )
@@ -804,6 +1241,20 @@ bool CSourceAppSystemGroup::PreInit()
 	fsInfo.m_pDirectoryName = steamInfo.m_GameInfoPath;
 	if ( FileSystem_MountContent( fsInfo ) != FS_OK )
 		return false;
+
+#ifdef POSIX
+	// Auto-mount GMod addon folders & .gma Workshop archives from <mod>/addons and <base>/addons
+	{
+		char szAddonsDir[MAX_PATH];
+		V_snprintf( szAddonsDir, sizeof( szAddonsDir ), "%s/addons", steamInfo.m_GameInfoPath );
+		MountGModAddonsInDir( g_pFullFileSystem, szAddonsDir );
+		if ( GetBaseDirectory() && GetBaseDirectory()[0] )
+		{
+			V_snprintf( szAddonsDir, sizeof( szAddonsDir ), "%s/addons", GetBaseDirectory() );
+			MountGModAddonsInDir( g_pFullFileSystem, szAddonsDir );
+		}
+	}
+#endif
 
 	if ( IsPC() || !IsX360() )
 	{

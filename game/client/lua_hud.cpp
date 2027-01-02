@@ -12,6 +12,8 @@
 
 #include <string.h>
 
+static void (*s_pfnLuaHudPaintCallback)() = NULL;
+
 struct LuaHudItem
 {
 	char id[64];
@@ -61,7 +63,7 @@ public:
 
 	virtual bool ShouldDraw()
 	{
-		return m_items.Count() > 0 && CHudElement::ShouldDraw();
+		return ( m_items.Count() > 0 || s_pfnLuaHudPaintCallback != NULL ) && CHudElement::ShouldDraw();
 	}
 
 	virtual void Paint()
@@ -72,6 +74,10 @@ public:
 		int screenWide, screenTall;
 		vgui::surface()->GetScreenSize( screenWide, screenTall );
 		SetBounds( 0, 0, screenWide, screenTall );
+		if ( s_pfnLuaHudPaintCallback )
+		{
+			s_pfnLuaHudPaintCallback();
+		}
 		for ( int i = 0; i < m_items.Count(); ++i )
 		{
 			LuaHudItem &item = m_items[i];
@@ -242,4 +248,9 @@ void LuaHudRemove( const char *id )
 void LuaHudClear()
 {
 	if ( CLuaHudElement *hud = CLuaHudElement::Instance() ) hud->Clear();
+}
+
+void LuaHudSetPaintCallback( void (*pfnPaint)() )
+{
+	s_pfnLuaHudPaintCallback = pfnPaint;
 }

@@ -100,22 +100,39 @@ int	CAmmoDef::NPCDamage(int nAmmoIndex)
 // Input  :
 // Output :
 //-----------------------------------------------------------------------------
+static ConVar gmod_maxammo( "gmod_maxammo", "0", FCVAR_REPLICATED, "Override reserve ammo carry cap (0 = balanced per-ammo caps; >0 = custom cap)." );
+
 int	CAmmoDef::MaxCarry(int nAmmoIndex)
 {
 	if ( nAmmoIndex < 1 || nAmmoIndex >= m_nAmmoIndex )
 		return 0;
 
+	int nCarry = 0;
 	if ( m_AmmoType[nAmmoIndex].pMaxCarry == USE_CVAR )
 	{
 		if ( m_AmmoType[nAmmoIndex].pMaxCarryCVar )
-			return m_AmmoType[nAmmoIndex].pMaxCarryCVar->GetFloat();
-
-		return 0;
+			nCarry = (int)m_AmmoType[nAmmoIndex].pMaxCarryCVar->GetFloat();
 	}
 	else
 	{
-		return m_AmmoType[nAmmoIndex].pMaxCarry;
+		nCarry = m_AmmoType[nAmmoIndex].pMaxCarry;
 	}
+
+	int nGmodMax = gmod_maxammo.GetInt();
+	if ( nGmodMax > 0 && nCarry > 0 )
+		return nGmodMax;
+
+	// Balanced reserve caps so heavy/GMod weapons aren't starved (e.g. 60 AR2 for a 320-rd minigun)
+	// while never letting reserve ammo explode to 9999+.
+	if ( nCarry > 0 )
+	{
+		if ( nCarry <= 10 )
+			return MAX( nCarry, 15 );   // Rockets / Grenades / Throwables
+		if ( nCarry <= 40 )
+			return MAX( nCarry, 80 );   // Magnum / Buckshot / Sniper
+		return MAX( nCarry, 640 );      // Rifles / SMGs / Pistols / Miniguns
+	}
+	return nCarry;
 }
 
 //-----------------------------------------------------------------------------

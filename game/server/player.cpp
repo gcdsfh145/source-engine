@@ -6643,7 +6643,7 @@ bool CBasePlayer::BumpWeapon( CBaseCombatWeapon *pWeapon )
 				UTIL_HudHintText( this, hint.Access() );
 			}
 
-			// Always switch to a newly-picked up weapon
+			// Always switch to a newly-picked up weapon, unless the player is actively holding a GMod Lua weapon
 			if ( !PlayerHasMegaPhysCannon() )
 			{
 				// If it uses clips, load it full. (this is the first time you've picked up this type of weapon)
@@ -6652,7 +6652,16 @@ bool CBasePlayer::BumpWeapon( CBaseCombatWeapon *pWeapon )
 					pWeapon->m_iClip1 = pWeapon->GetMaxClip1();
 				}
 
-				Weapon_Switch( pWeapon );
+				CBaseCombatWeapon *pCurActive = GetActiveWeapon();
+				bool bHoldingLuaWpn = ( pCurActive && !Q_stricmp( pCurActive->GetClassname(), "lua_weapon" ) );
+				if ( !bHoldingLuaWpn )
+				{
+					Weapon_Switch( pWeapon );
+				}
+				else
+				{
+					pWeapon->Holster();
+				}
 			}
 #endif
 		}

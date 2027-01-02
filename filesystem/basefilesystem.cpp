@@ -883,6 +883,68 @@ bool CBaseFileSystem::RemoveVPKFile( const char *pPath, const char *pPathID )
 // Purpose: Adds the specified pack file to the list
 // Output : Returns true on success, false on failure.
 //-----------------------------------------------------------------------------
+void CBaseFileSystem::AddGmaPackFile( const char *pPath, const char *pPathID, SearchPathAdd_t addType )
+{
+	if ( !pPath || !pPath[0] )
+		return;
+
+	char fullpath[MAX_PATH];
+	if ( Q_IsAbsolutePath( pPath ) )
+		Q_strncpy( fullpath, pPath, sizeof( fullpath ) );
+	else
+		Q_MakeAbsolutePath( fullpath, sizeof( fullpath ), pPath );
+	Q_FixSlashes( fullpath );
+
+	struct _stat buf;
+	if ( FS_stat( fullpath, &buf ) == -1 )
+		return;
+
+	// Reuse if already mounted
+	CPackFile *pf = NULL;
+	for ( int i = 0; i < m_ZipFiles.Count(); ++i )
+	{
+		if ( !Q_stricmp( m_ZipFiles[i]->m_ZipName.Get(), fullpath ) )
+		{
+			pf = m_ZipFiles[i];
+			pf->AddRef();
+			break;
+		}
+	}
+
+	if ( !pf )
+	{
+		pf = new CGmaPackFile( this );
+		pf->m_ZipName = fullpath;
+		pf->m_hPackFileHandleFS = Trace_FOpen( fullpath, "rb", 0, NULL );
+		if ( !pf->m_hPackFileHandleFS )
+		{
+			delete pf;
+			return;
+		}
+		FS_fseek( (FILE *)pf->m_hPackFileHandleFS, 0, FILESYSTEM_SEEK_TAIL );
+		int64 len = FS_ftell( (FILE *)pf->m_hPackFileHandleFS );
+		FS_fseek( (FILE *)pf->m_hPackFileHandleFS, 0, FILESYSTEM_SEEK_HEAD );
+
+		if ( !pf->Prepare( len ) )
+		{
+			Trace_FClose( pf->m_hPackFileHandleFS );
+			pf->m_hPackFileHandleFS = NULL;
+			delete pf;
+			return;
+		}
+		pf->m_lPackFileTime = buf.st_mtime;
+		m_ZipFiles.AddToTail( pf );
+	}
+
+	int idx = ( addType == PATH_ADD_TO_HEAD ) ? m_SearchPaths.AddToHead() : m_SearchPaths.AddToTail();
+	CSearchPath *sp = &m_SearchPaths[idx];
+	sp->m_pPathIDInfo = FindOrAddPathIDInfo( g_PathIDTable.AddString( pPathID ? pPathID : "GAME" ), -1 );
+	sp->m_storeId = g_iNextSearchPathID++;
+	sp->SetPath( g_PathIDTable.AddString( fullpath ) );
+	pf->SetPath( sp->GetPath() );
+	sp->SetPackFile( pf );
+}
+
 bool CBaseFileSystem::AddPackFile( const char *pFileName, const char *pathID )
 {
 	CHECK_DOUBLE_SLASHES( pFileName );
@@ -1409,6 +1471,13 @@ void CBaseFileSystem::AddSearchPathInternal( const char *pPath, const char *path
 	if ( V_stristr( pPath, ".vpk" ) )
 	{
 		AddVPKFile( pPath, pathID, addType );
+		return;
+	}
+
+	// Garry's Mod Workshop .gma archives mounted directly without disk extraction
+	if ( V_stristr( pPath, ".gma" ) )
+	{
+		AddGmaPackFile( pPath, pathID, addType );
 		return;
 	}
 
@@ -4038,7 +4107,9 @@ const char *CBaseFileSystem::FindFirstHelper( const char *pWildCardT, const char
 				//            looking for misc files suddenly finding them in the (untrusted) BSP and causing security
 				//            nightmares. For now, restricting FindFirst() support to BSPs only when the BSP search path
 				//            is explicitly requested, but this would otherwise work fine.
-				if ( !pPathID || V_strcmp( pPathID, "BSP" ) != 0 )
+				// Only restrict embedded map BSP packs to "BSP" pathID; mounted .gma/.pak addons
+				// expose FindFirst/FindNext across GAME search paths directly.
+				if ( pSearchPath->GetPackFile()->m_bIsMapPath && ( !pPathID || V_strcmp( pPathID, "BSP" ) != 0 ) )
 				{
 					continue;
 				}
@@ -4155,7 +4226,8 @@ bool CBaseFileSystem::FindNextFileHelper( FindData_t *pFindData, int *pFoundStor
 			//            looking for misc files suddenly finding them in the (untrusted) BSP and causing security
 			//            nightmares. For now, restricting FindFirst() support to BSPs only when the BSP search path
 			//            is explicitly requested, but this would otherwise work fine.
-			if ( !pFindData->m_FilterPathID || V_strcmp( g_PathIDTable.String( pFindData->m_FilterPathID ), "BSP" ) != 0 )
+			if ( pSearchPath->GetPackFile()->m_bIsMapPath &&
+			     ( !pFindData->m_FilterPathID || V_strcmp( g_PathIDTable.String( pFindData->m_FilterPathID ), "BSP" ) != 0 ) )
 			{
 				continue;
 			}

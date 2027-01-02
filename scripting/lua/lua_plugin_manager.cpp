@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <string.h>
 #include <math.h>
+#include <string>
 
 extern "C"
 {
@@ -30,6 +31,189 @@ extern "C"
 #include "tier0/memdbgon.h"
 
 static const char s_LuaManagerRegistryKey[] = "SourceEngine.LuaPluginManager";
+
+//-----------------------------------------------------------------------------
+// GLua -> Lua 5.1 syntax preprocessor:
+// Translates Garry's Mod C-style operators (//, /* */, ||, &&, !=, !) outside
+// strings and comments while preserving line numbers for accurate diagnostics.
+//-----------------------------------------------------------------------------
+static std::string PreprocessGLuaSource( const char *src, size_t len )
+{
+	std::string out;
+	out.reserve( len + len / 8 + 32 );
+
+	size_t i = 0;
+	while ( i < len )
+	{
+		char c = src[i];
+		char next = ( i + 1 < len ) ? src[i + 1] : '\0';
+
+		// 1) Quoted strings ("..." or '...')
+		if ( c == '"' || c == '\'' )
+		{
+			char quote = c;
+			out.push_back( c );
+			++i;
+			while ( i < len )
+			{
+				char sc = src[i];
+				out.push_back( sc );
+				++i;
+				if ( sc == '\\' && i < len )
+				{
+					out.push_back( src[i] );
+					++i;
+				}
+				else if ( sc == quote )
+				{
+					break;
+				}
+			}
+			continue;
+		}
+
+		// 2) Lua long strings [=*[ ... ]=*]
+		if ( c == '[' && ( next == '[' || next == '=' ) )
+		{
+			size_t eqCount = 0;
+			size_t j = i + 1;
+			while ( j < len && src[j] == '=' ) { ++eqCount; ++j; }
+			if ( j < len && src[j] == '[' )
+			{
+				out.append( src + i, ( j + 1 ) - i );
+				i = j + 1;
+				while ( i < len )
+				{
+					if ( src[i] == ']' )
+					{
+						size_t k = i + 1;
+						size_t ec = 0;
+						while ( k < len && src[k] == '=' && ec < eqCount ) { ++ec; ++k; }
+						if ( ec == eqCount && k < len && src[k] == ']' )
+						{
+							out.append( src + i, ( k + 1 ) - i );
+							i = k + 1;
+							break;
+						}
+					}
+					out.push_back( src[i++] );
+				}
+				continue;
+			}
+		}
+
+		// 3) Standard Lua comments (-- and --[=*[...]=*])
+		if ( c == '-' && next == '-' )
+		{
+			out.append( "--" );
+			i += 2;
+			if ( i < len && src[i] == '[' )
+			{
+				size_t eqCount = 0;
+				size_t j = i + 1;
+				while ( j < len && src[j] == '=' ) { ++eqCount; ++j; }
+				if ( j < len && src[j] == '[' )
+				{
+					out.append( src + i, ( j + 1 ) - i );
+					i = j + 1;
+					while ( i < len )
+					{
+						if ( src[i] == ']' )
+						{
+							size_t k = i + 1;
+							size_t ec = 0;
+							while ( k < len && src[k] == '=' && ec < eqCount ) { ++ec; ++k; }
+							if ( ec == eqCount && k < len && src[k] == ']' )
+							{
+								out.append( src + i, ( k + 1 ) - i );
+								i = k + 1;
+								break;
+							}
+						}
+						out.push_back( src[i++] );
+					}
+					continue;
+				}
+			}
+			while ( i < len && src[i] != '\n' )
+				out.push_back( src[i++] );
+			continue;
+		}
+
+		// 4) GLua C++ single-line comment: // -> --
+		if ( c == '/' && next == '/' )
+		{
+			out.append( "--" );
+			i += 2;
+			while ( i < len && src[i] != '\n' )
+				out.push_back( src[i++] );
+			continue;
+		}
+
+		// 5) GLua C block comment: /* ... */ -> spaces + preserved newlines
+		if ( c == '/' && next == '*' )
+		{
+			out.push_back( ' ' );
+			i += 2;
+			while ( i < len )
+			{
+				if ( src[i] == '*' && i + 1 < len && src[i + 1] == '/' )
+				{
+					i += 2;
+					break;
+				}
+				if ( src[i] == '\n' )
+					out.push_back( '\n' );
+				++i;
+			}
+			continue;
+		}
+
+		// 6) GLua logical operators: ||, &&, !=, !
+		if ( c == '|' && next == '|' )
+		{
+			out.append( " or " );
+			i += 2;
+			continue;
+		}
+		if ( c == '&' && next == '&' )
+		{
+			out.append( " and " );
+			i += 2;
+			continue;
+		}
+		if ( c == '!' && next == '=' )
+		{
+			out.append( " ~= " );
+			i += 2;
+			continue;
+		}
+		if ( c == '!' )
+		{
+			out.append( " not " );
+			++i;
+			continue;
+		}
+		if ( c == 'c' && i + 8 <= len && !memcmp( src + i, "continue", 8 ) )
+		{
+			char prevCh = ( i > 0 ) ? src[i - 1] : ' ';
+			char afterCh = ( i + 8 < len ) ? src[i + 8] : ' ';
+			bool prevOk = !( isalnum( (unsigned char)prevCh ) || prevCh == '_' || prevCh == '.' || prevCh == ':' );
+			bool afterOk = !( isalnum( (unsigned char)afterCh ) || afterCh == '_' );
+			if ( prevOk && afterOk )
+			{
+				out.append( "break" );
+				i += 8;
+				continue;
+			}
+		}
+
+		out.push_back( c );
+		++i;
+	}
+
+	return out;
+}
 static ConVar lua_max_callbacks_per_frame( "lua_max_callbacks_per_frame", "2000", FCVAR_NONE,
 	"Maximum Lua callbacks executed per game frame; 0 disables the limit." );
 static ConVar lua_max_instructions_per_callback( "lua_max_instructions_per_callback", "100000", FCVAR_NONE,
@@ -714,6 +898,8 @@ bool CLuaPluginManager::IsPluginDisabled( const char *pluginName ) const
 {
 	if ( !pluginName )
 		return false;
+	if ( !Q_strnicmp( pluginName, "gmod_", 5 ) || !Q_strnicmp( pluginName, "addon_", 6 ) )
+		return false;
 
 	char name[128];
 	NormalizeLuaPluginName( pluginName, name, sizeof( name ) );
@@ -890,33 +1076,58 @@ bool CLuaPluginManager::LoadAll()
 			return false;
 
 		lua_State *state = (lua_State *)m_state;
-		if ( luaL_loadbuffer( state, (const char *)buffer.Base(), buffer.TellPut(), fullPath ) != 0 )
+		std::string preprocessed = PreprocessGLuaSource( (const char *)buffer.Base(), (size_t)buffer.TellPut() );
+		if ( luaL_loadbuffer( state, preprocessed.c_str(), preprocessed.size(), fullPath ) != 0 )
 		{
 			LuaReportError( state, fullPath );
 			return false;
 		}
 
-		// Isolated plugin environment inheriting safe globals
+		// GMod / hl2box parity environment: global writes (ArcCW = {}, TFA = {}, ARC9 = {}, etc.)
+		// go directly into _G via __newindex so all addons & include()d files share globals,
+		// while SWEP / ENT / TOOL stay pre-seeded per scripted file!
 		lua_newtable( state );
 		lua_newtable( state );
 		lua_pushvalue( state, LUA_GLOBALSINDEX );
 		lua_setfield( state, -2, "__index" );
+		lua_pushvalue( state, LUA_GLOBALSINDEX );
+		lua_setfield( state, -2, "__newindex" );
 		lua_setmetatable( state, -2 );
 
-		// Pre-seed SWEP or ENT table for GMod scripted weapons/entities
+		const char *seededGlobal = NULL;
+		// Pre-seed SWEP or ENT table for GMod scripted weapons/entities (rawset so writes stay on this file's table)
 		if ( autoKind && !Q_stricmp( autoKind, "weapon" ) )
 		{
+			seededGlobal = "SWEP";
+			lua_pushstring( state, "SWEP" );
 			lua_newtable( state );
 			lua_newtable( state );
 			lua_setfield( state, -2, "Primary" );
 			lua_newtable( state );
 			lua_setfield( state, -2, "Secondary" );
-			lua_setfield( state, -2, "SWEP" );
+			lua_pushvalue( state, -1 );
+			lua_setglobal( state, "SWEP" );
+			lua_rawset( state, -3 );
 		}
 		else if ( autoKind && !Q_stricmp( autoKind, "entity" ) )
 		{
+			seededGlobal = "ENT";
+			lua_pushstring( state, "ENT" );
 			lua_newtable( state );
-			lua_setfield( state, -2, "ENT" );
+			lua_pushvalue( state, -1 );
+			lua_setglobal( state, "ENT" );
+			lua_rawset( state, -3 );
+		}
+		else if ( autoKind && !Q_stricmp( autoKind, "stool" ) )
+		{
+			seededGlobal = "TOOL";
+			lua_pushstring( state, "TOOL" );
+			lua_newtable( state );
+			lua_newtable( state );
+			lua_setfield( state, -2, "ClientConVar" );
+			lua_pushvalue( state, -1 );
+			lua_setglobal( state, "TOOL" );
+			lua_rawset( state, -3 );
 		}
 
 		lua_pushvalue( state, -1 );
@@ -931,7 +1142,13 @@ bool CLuaPluginManager::LoadAll()
 		m_plugins.AddToTail( plugin );
 
 		m_currentPlugin = plugin;
-		if ( lua_pcall( state, 0, 0, 0 ) != 0 )
+		int callRc = lua_pcall( state, 0, 0, 0 );
+		if ( seededGlobal )
+		{
+			lua_pushnil( state );
+			lua_setglobal( state, seededGlobal );
+		}
+		if ( callRc != 0 )
 		{
 			LuaReportError( state, fullPath );
 			m_currentPlugin = NULL;
@@ -943,7 +1160,8 @@ bool CLuaPluginManager::LoadAll()
 		}
 
 		// Auto-register populated SWEP or ENT tables via weapon.register / entity.register
-		if ( autoKind && autoName && autoName[0] )
+		if ( autoKind && autoName && autoName[0] &&
+		     ( !Q_stricmp( autoKind, "weapon" ) || !Q_stricmp( autoKind, "entity" ) ) )
 		{
 			const char *tblKey = !Q_stricmp( autoKind, "weapon" ) ? "SWEP" : "ENT";
 			const char *regLib = !Q_stricmp( autoKind, "weapon" ) ? "weapon" : "entity";
@@ -1039,6 +1257,27 @@ bool CLuaPluginManager::LoadAll()
 		Q_snprintf( pfx, sizeof( pfx ), "%sautorun_%s_", tagPrefix, m_role );
 		scanLuaDir( subDir, pfx, NULL );
 
+		// Auto-load weapon base sound definition scripts (e.g. lua/weapons/mg_base/modules/sounds/*.lua)
+		{
+			char wpnWild[256];
+			Q_snprintf( wpnWild, sizeof( wpnWild ), "%s/weapons/*", luaRoot );
+			FileFindHandle_t hWpn = FILESYSTEM_INVALID_FIND_HANDLE;
+			const char *wpnSub = m_fileSystem->FindFirstEx( wpnWild, "GAME", &hWpn );
+			while ( wpnSub )
+			{
+				if ( wpnSub[0] != '.' && m_fileSystem->FindIsDirectory( hWpn ) )
+				{
+					char sndDir[256], sndPfx[128];
+					Q_snprintf( sndDir, sizeof( sndDir ), "%s/weapons/%s/modules/sounds", luaRoot, wpnSub );
+					Q_snprintf( sndPfx, sizeof( sndPfx ), "%ssounds_%s_", tagPrefix, wpnSub );
+					scanLuaDir( sndDir, sndPfx, NULL );
+				}
+				wpnSub = m_fileSystem->FindNext( hWpn );
+			}
+			if ( hWpn != FILESYSTEM_INVALID_FIND_HANDLE )
+				m_fileSystem->FindClose( hWpn );
+		}
+
 		Q_snprintf( subDir, sizeof( subDir ), "%s/weapons", luaRoot );
 		Q_snprintf( pfx, sizeof( pfx ), "%sswep_", tagPrefix );
 		scanLuaDir( subDir, pfx, "weapon" );
@@ -1048,6 +1287,10 @@ bool CLuaPluginManager::LoadAll()
 		Q_snprintf( pfx, sizeof( pfx ), "%ssent_", tagPrefix );
 		scanLuaDir( subDir, pfx, "entity" );
 		scanScriptedSubdirs( subDir, pfx, "entity" );
+
+		Q_snprintf( subDir, sizeof( subDir ), "%s/weapons/gmod_tool/stools", luaRoot );
+		Q_snprintf( pfx, sizeof( pfx ), "%sstool_", tagPrefix );
+		scanLuaDir( subDir, pfx, "stool" );
 	};
 
 	// 1) Root lua/ directory (hl2/lua/autorun, hl2/lua/weapons, hl2/lua/entities)
@@ -1885,6 +2128,42 @@ void CLuaPluginManager::GameEvent( const char *eventName, int value1, int value2
 	}
 }
 
+static void LuaPushHookEntity( lua_State *state, int entIndex )
+{
+	if ( entIndex >= 0 )
+	{
+		lua_getglobal( state, "ents" );
+		if ( lua_istable( state, -1 ) )
+		{
+			lua_getfield( state, -1, "GetByIndex" );
+			if ( lua_isfunction( state, -1 ) )
+			{
+				lua_pushinteger( state, entIndex );
+				if ( lua_pcall( state, 1, 1, 0 ) == 0 )
+				{
+					lua_remove( state, -2 );
+					if ( !lua_isnil( state, -1 ) )
+						return;
+					lua_pop( state, 1 );
+				}
+				else
+				{
+					lua_pop( state, 2 );
+				}
+			}
+			else
+			{
+				lua_pop( state, 2 );
+			}
+		}
+		else
+		{
+			lua_pop( state, 1 );
+		}
+	}
+	lua_getglobal( state, "NULL" );
+}
+
 bool CLuaPluginManager::EntityTakeDamage( CBaseEntity *entity, const CTakeDamageInfo &info )
 {
 	if ( !m_state || !entity )
@@ -1892,6 +2171,10 @@ bool CLuaPluginManager::EntityTakeDamage( CBaseEntity *entity, const CTakeDamage
 	lua_State *state = (lua_State *)m_state;
 	bool allowDamage = true;
 	int attackerIndex = info.GetAttacker() ? info.GetAttacker()->entindex() : -1;
+	int inflictorIndex = info.GetInflictor() ? info.GetInflictor()->entindex() : -1;
+	Vector force = info.GetDamageForce();
+	Vector pos = info.GetDamagePosition();
+
 	for ( int i = 0; i < m_events.Count(); ++i )
 	{
 		LuaEvent *event = m_events[i];
@@ -1903,24 +2186,78 @@ bool CLuaPluginManager::EntityTakeDamage( CBaseEntity *entity, const CTakeDamage
 		int functionRef = event->functionRef;
 		bool isHook = event->identifier[0] != '\0';
 		lua_rawgeti( state, LUA_REGISTRYINDEX, functionRef );
-		lua_pushinteger( state, entity->entindex() );
-		lua_pushnumber( state, info.GetDamage() );
-		lua_pushinteger( state, attackerIndex );
+
+		int dmgInfoRef = LUA_NOREF;
+		int argCount = 0;
+		if ( isHook )
+		{
+			// GMod signature: hook.Add("EntityTakeDamage", id, function(target, dmginfo) ... end)
+			LuaPushHookEntity( state, entity->entindex() );
+
+			lua_getglobal( state, "__GModMakeDamageInfo" );
+			if ( lua_isfunction( state, -1 ) )
+			{
+				lua_pushnumber( state, info.GetDamage() );
+				lua_pushinteger( state, info.GetDamageType() );
+				lua_pushinteger( state, attackerIndex );
+				lua_pushinteger( state, inflictorIndex );
+				lua_pushnumber( state, force.x );
+				lua_pushnumber( state, force.y );
+				lua_pushnumber( state, force.z );
+				lua_pushnumber( state, pos.x );
+				lua_pushnumber( state, pos.y );
+				lua_pushnumber( state, pos.z );
+				if ( lua_pcall( state, 10, 1, 0 ) != 0 )
+				{
+					lua_pop( state, 1 );
+					lua_newtable( state );
+				}
+			}
+			else
+			{
+				lua_pop( state, 1 );
+				lua_newtable( state );
+			}
+			lua_pushvalue( state, -1 );
+			dmgInfoRef = luaL_ref( state, LUA_REGISTRYINDEX );
+			argCount = 2;
+		}
+		else
+		{
+			lua_pushinteger( state, entity->entindex() );
+			lua_pushnumber( state, info.GetDamage() );
+			lua_pushinteger( state, attackerIndex );
+			argCount = 3;
+		}
+
 		LuaPlugin *previousPlugin = m_currentPlugin;
 		m_currentPlugin = plugin;
-		int result = lua_pcall( state, 3, isHook ? 1 : 0, 0 );
+		int result = lua_pcall( state, argCount, isHook ? 1 : 0, 0 );
 		m_currentPlugin = previousPlugin;
 		if ( result != 0 )
 		{
+			if ( dmgInfoRef != LUA_NOREF )
+				luaL_unref( state, LUA_REGISTRYINDEX, dmgInfoRef );
 			RecordPluginError( plugin, "EntityTakeDamage" );
 			LuaReportError( state, "entity_take_damage" );
 			continue;
 		}
 		if ( isHook )
 		{
-			if ( lua_isboolean( state, -1 ) && !lua_toboolean( state, -1 ) )
+			// GMod EntityTakeDamage returns true to block damage
+			if ( lua_isboolean( state, -1 ) && lua_toboolean( state, -1 ) )
 				allowDamage = false;
 			lua_pop( state, 1 );
+
+			if ( dmgInfoRef != LUA_NOREF )
+			{
+				lua_rawgeti( state, LUA_REGISTRYINDEX, dmgInfoRef );
+				lua_getfield( state, -1, "_damage" );
+				if ( lua_isnumber( state, -1 ) && lua_tonumber( state, -1 ) <= 0.0 )
+					allowDamage = false;
+				lua_pop( state, 2 );
+				luaL_unref( state, LUA_REGISTRYINDEX, dmgInfoRef );
+			}
 		}
 	}
 	return allowDamage;
@@ -2822,6 +3159,13 @@ int CLuaPluginManager::LuaFileWrite( lua_State *state )
 
 static bool LuaReadTriple( lua_State *state, int stackIndex, float value[3] )
 {
+	if ( lua_isuserdata( state, stackIndex ) )
+	{
+		const float *v = (const float *)lua_touserdata( state, stackIndex );
+		if ( !v ) return false;
+		value[0] = v[0]; value[1] = v[1]; value[2] = v[2];
+		return true;
+	}
 	if ( !lua_istable( state, stackIndex ) )
 		return false;
 	for ( int i = 0; i < 3; ++i )
@@ -2831,11 +3175,18 @@ static bool LuaReadTriple( lua_State *state, int stackIndex, float value[3] )
 		lua_pop( state, 1 );
 	}
 	const char *names[] = { "x", "y", "z" };
+	const char *alt1[]  = { "p", "yaw", "r" };
+	const char *alt2[]  = { "pitch", "y", "roll" };
 	for ( int i = 0; i < 3; ++i )
 	{
 		lua_getfield( state, stackIndex, names[i] );
-		if ( lua_isnumber( state, -1 ) )
-			value[i] = (float)lua_tonumber( state, -1 );
+		if ( lua_isnumber( state, -1 ) ) value[i] = (float)lua_tonumber( state, -1 );
+		lua_pop( state, 1 );
+		lua_getfield( state, stackIndex, alt1[i] );
+		if ( lua_isnumber( state, -1 ) ) value[i] = (float)lua_tonumber( state, -1 );
+		lua_pop( state, 1 );
+		lua_getfield( state, stackIndex, alt2[i] );
+		if ( lua_isnumber( state, -1 ) ) value[i] = (float)lua_tonumber( state, -1 );
 		lua_pop( state, 1 );
 	}
 	return true;

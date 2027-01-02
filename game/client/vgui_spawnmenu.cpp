@@ -9,6 +9,7 @@
 
 #include "cbase.h"
 #include "vgui_spawnmenu.h"
+#include "lua_plugin_system.h"
 #include <vgui/IVGui.h>
 #include <vgui/ISurface.h>
 #include <vgui/IInput.h>
@@ -16,6 +17,9 @@
 #include <vgui_controls/Controls.h>
 #include "ienginevgui.h"
 #include "convar.h"
+#include "filesystem.h"
+#include <string>
+#include <vector>
 
 // memdbgon must be the last include file in a .cpp file!!!
 #include "tier0/memdbgon.h"
@@ -117,6 +121,250 @@ namespace
 		{ "实验室显示器 B", "gmod_spawn_prop props_lab/monitor02.mdl" },
 	};
 
+	// --- Dynamic GMod Addon SWEP discovery (scans lua/weapons/* across mounted GAME/addons) ---
+	struct DynamicSwepEntry_t
+	{
+		std::string label;
+		std::string cmd;
+	};
+	std::vector< DynamicSwepEntry_t > s_DynamicSweps;
+	std::vector< CSpawnMenu::SpawnItem_t > s_DynamicSwepViews;
+	std::vector< DynamicSwepEntry_t > s_DynamicSents;
+	std::vector< CSpawnMenu::SpawnItem_t > s_DynamicSentViews;
+	std::vector< DynamicSwepEntry_t > s_DynamicNpcs;
+	std::vector< CSpawnMenu::SpawnItem_t > s_DynamicNpcViews;
+	std::vector< DynamicSwepEntry_t > s_DynamicVehicles;
+	std::vector< CSpawnMenu::SpawnItem_t > s_DynamicVehicleViews;
+
+	static const char *s_WeaponSubNames[] = {
+		"原版武器",
+		"GMod 插件武器 (SWEPs)"
+	};
+
+	static const char *s_VehicleSubNames[] = {
+		"原版载具",
+		"GMod 插件载具"
+	};
+
+	static const char *s_EntitySubNames[] = {
+		"原版实体",
+		"GMod 插件实体 (SENTs)"
+	};
+
+	static void FormatAddonLabel( const char *rawName, std::string &out )
+	{
+		const char *disp = rawName;
+		if ( Q_strnicmp( disp, "weapon_", 7 ) == 0 ) disp += 7;
+		else if ( Q_strnicmp( disp, "sent_", 5 ) == 0 ) disp += 5;
+		else if ( Q_strnicmp( disp, "npc_", 4 ) == 0 ) disp += 4;
+		out = disp;
+		for ( size_t k = 0; k < out.size(); ++k )
+		{
+			if ( out[k] == '_' ) out[k] = ' ';
+			else if ( k == 0 || out[k - 1] == ' ' ) out[k] = (char)toupper( (unsigned char)out[k] );
+		}
+	}
+
+	static void RefreshDynamicGModSents()
+	{
+		s_DynamicSents.clear();
+		s_DynamicSentViews.clear();
+		if ( !filesystem )
+			return;
+		FileFindHandle_t hFind;
+		const char *fn = filesystem->FindFirstEx( "lua/entities/*", "GAME", &hFind );
+		while ( fn )
+		{
+			if ( fn[0] != '.' )
+			{
+				char name[128];
+				Q_strncpy( name, fn, sizeof( name ) );
+				char *ext = V_stristr( name, ".lua" );
+				if ( ext ) *ext = '\0';
+				std::string cmd = std::string( "gmod_spawn_lua_sent " ) + name;
+				bool dup = false;
+				for ( size_t i = 0; i < s_DynamicSents.size(); ++i )
+					if ( Q_stricmp( s_DynamicSents[i].cmd.c_str(), cmd.c_str() ) == 0 ) { dup = true; break; }
+				if ( !dup )
+				{
+					DynamicSwepEntry_t e;
+					FormatAddonLabel( name, e.label );
+					e.cmd = cmd;
+					s_DynamicSents.push_back( e );
+				}
+			}
+			fn = filesystem->FindNext( hFind );
+		}
+		if ( hFind != FILESYSTEM_INVALID_FIND_HANDLE )
+			filesystem->FindClose( hFind );
+		for ( size_t i = 0; i < s_DynamicSents.size(); ++i )
+		{
+			CSpawnMenu::SpawnItem_t v = { s_DynamicSents[i].label.c_str(), s_DynamicSents[i].cmd.c_str() };
+			s_DynamicSentViews.push_back( v );
+		}
+	}
+
+	static void RefreshDynamicGModNpcs()
+	{
+		s_DynamicNpcs.clear();
+		s_DynamicNpcViews.clear();
+		CUtlVector< CUtlString > ids, names;
+		LuaClientQueryGModList( "NPC", ids, names );
+		for ( int i = 0; i < ids.Count(); ++i )
+		{
+			DynamicSwepEntry_t e;
+			e.label = names[i].Get();
+			e.cmd   = ids[i].Get();
+			s_DynamicNpcs.push_back( e );
+		}
+		// Also discover custom scripted NPCs in lua/entities/* (npc_* or ENT.Type = "ai"/"nextbot")
+		if ( filesystem )
+		{
+			FileFindHandle_t hFind;
+			const char *fn = filesystem->FindFirstEx( "lua/entities/*", "GAME", &hFind );
+			while ( fn )
+			{
+				if ( fn[0] != '.' )
+				{
+					char name[128];
+					Q_strncpy( name, fn, sizeof( name ) );
+					char *ext = V_stristr( name, ".lua" );
+					if ( ext ) *ext = '\0';
+					if ( Q_strnicmp( name, "npc_", 4 ) == 0 || Q_stristr( name, "snpc" ) )
+					{
+						bool dup = false;
+						for ( size_t i = 0; i < s_DynamicNpcs.size(); ++i )
+							if ( Q_stricmp( s_DynamicNpcs[i].cmd.c_str(), name ) == 0 ) { dup = true; break; }
+						if ( !dup )
+						{
+							DynamicSwepEntry_t e;
+							FormatAddonLabel( name, e.label );
+							e.cmd = name;
+							s_DynamicNpcs.push_back( e );
+						}
+					}
+				}
+				fn = filesystem->FindNext( hFind );
+			}
+			if ( hFind != FILESYSTEM_INVALID_FIND_HANDLE )
+				filesystem->FindClose( hFind );
+		}
+		for ( size_t i = 0; i < s_DynamicNpcs.size(); ++i )
+		{
+			CSpawnMenu::SpawnItem_t v = { s_DynamicNpcs[i].label.c_str(), s_DynamicNpcs[i].cmd.c_str() };
+			s_DynamicNpcViews.push_back( v );
+		}
+	}
+
+	static void RefreshDynamicGModVehicles()
+	{
+		s_DynamicVehicles.clear();
+		s_DynamicVehicleViews.clear();
+		CUtlVector< CUtlString > ids, names;
+		LuaClientQueryGModList( "Vehicles", ids, names );
+		for ( int i = 0; i < ids.Count(); ++i )
+		{
+			DynamicSwepEntry_t e;
+			e.label = names[i].Get();
+			e.cmd   = std::string( "gmod_spawn_lua_vehicle " ) + ids[i].Get();
+			s_DynamicVehicles.push_back( e );
+		}
+		for ( size_t i = 0; i < s_DynamicVehicles.size(); ++i )
+		{
+			CSpawnMenu::SpawnItem_t v = { s_DynamicVehicles[i].label.c_str(), s_DynamicVehicles[i].cmd.c_str() };
+			s_DynamicVehicleViews.push_back( v );
+		}
+	}
+
+	static void RefreshDynamicGModSweps()
+	{
+		s_DynamicSweps.clear();
+		s_DynamicSwepViews.clear();
+		if ( !filesystem )
+			return;
+
+		// Top quick action: grant all registered GMod SWEPs in one click
+		{
+			DynamicSwepEntry_t allBtn;
+			allBtn.label = "★ 一键获取全部插件武器";
+			allBtn.cmd   = "gmod_give_all_sweps";
+			s_DynamicSweps.push_back( allBtn );
+		}
+
+		// Preferred path: query live Lua SWEP metadata (resolves SWEP.Base inheritance,
+		// hides non-spawnable base templates like df_knife_base, and groups by category!)
+		static const char *s_CatBadges[4] = { "[枪械] ", "[近战] ", "[投掷] ", "[重武器] " };
+		static const int s_CatOrder[4] = { 1, 0, 2, 3 }; // Melee, Ranged, Throwable, Launcher/RPG
+
+		CUtlVector< CUtlString > qIds, qNames;
+		CUtlVector< int > qCats;
+		LuaClientQueryGModSweps( qIds, qNames, qCats );
+		if ( qIds.Count() > 0 )
+		{
+			for ( int pass = 0; pass < 4; ++pass )
+			{
+				int wantCat = s_CatOrder[pass];
+				for ( int i = 0; i < qIds.Count(); ++i )
+				{
+					int cat = clamp( qCats[i], 0, 3 );
+					if ( cat != wantCat )
+						continue;
+					DynamicSwepEntry_t e;
+					e.label = std::string( s_CatBadges[cat] ) + qNames[i].Get();
+					e.cmd   = std::string( "gmod_give_swep " ) + qIds[i].Get();
+					s_DynamicSweps.push_back( e );
+				}
+			}
+		}
+		else
+		{
+			FileFindHandle_t hFind;
+			const char *fn = filesystem->FindFirstEx( "lua/weapons/*", "GAME", &hFind );
+			while ( fn )
+			{
+				if ( fn[0] != '.' && Q_stricmp( fn, "gmod_tool" ) != 0 && !Q_stristr( fn, "_base" ) )
+				{
+					char name[128];
+					Q_strncpy( name, fn, sizeof( name ) );
+					char *ext = V_stristr( name, ".lua" );
+					if ( ext ) *ext = '\0';
+
+					bool dup = false;
+					std::string cmd = std::string( "gmod_give_swep " ) + name;
+					for ( size_t i = 0; i < s_DynamicSweps.size(); ++i )
+					{
+						if ( Q_stricmp( s_DynamicSweps[i].cmd.c_str(), cmd.c_str() ) == 0 ) { dup = true; break; }
+					}
+					if ( !dup )
+					{
+						const char *disp = ( Q_strnicmp( name, "weapon_", 7 ) == 0 ) ? ( name + 7 ) : name;
+						std::string lbl( disp );
+						for ( size_t k = 0; k < lbl.size(); ++k )
+						{
+							if ( lbl[k] == '_' ) lbl[k] = ' ';
+							else if ( k == 0 || lbl[k - 1] == ' ' ) lbl[k] = (char)toupper( (unsigned char)lbl[k] );
+						}
+						DynamicSwepEntry_t e;
+						e.label = lbl;
+						e.cmd = cmd;
+						s_DynamicSweps.push_back( e );
+					}
+				}
+				fn = filesystem->FindNext( hFind );
+			}
+			if ( hFind != FILESYSTEM_INVALID_FIND_HANDLE )
+				filesystem->FindClose( hFind );
+		}
+
+		for ( size_t i = 0; i < s_DynamicSweps.size(); ++i )
+		{
+			CSpawnMenu::SpawnItem_t view;
+			view.label = s_DynamicSweps[i].label.c_str();
+			view.cmd   = s_DynamicSweps[i].cmd.c_str();
+			s_DynamicSwepViews.push_back( view );
+		}
+	}
+
 	// --- Weapons ---
 	static const SpawnEntry_t s_Weapons[] = {
 		{ "★ 物理枪 (Physgun)", "give weapon_physgun; use weapon_physgun" },
@@ -144,7 +392,8 @@ namespace
 		"反抗军/友军",
 		"联合军",
 		"僵尸/头蟹",
-		"蚁狮/生物"
+		"蚁狮/生物",
+		"GMod 插件 NPC"
 	};
 
 	static const char *s_NpcWeaponLabels[] = {
@@ -465,10 +714,25 @@ void CSpawnMenu::BuildSubCategoryBar( int x, int y, int w, int h )
 		pNames = s_PropSubNames;
 		nCount = ARRAYSIZE( s_PropSubNames );
 	}
+	else if ( m_nActiveTab == TAB_WEAPONS )
+	{
+		pNames = s_WeaponSubNames;
+		nCount = ARRAYSIZE( s_WeaponSubNames );
+	}
 	else if ( m_nActiveTab == TAB_NPCS )
 	{
 		pNames = s_NpcSubNames;
 		nCount = ARRAYSIZE( s_NpcSubNames );
+	}
+	else if ( m_nActiveTab == TAB_VEHICLES )
+	{
+		pNames = s_VehicleSubNames;
+		nCount = ARRAYSIZE( s_VehicleSubNames );
+	}
+	else if ( m_nActiveTab == TAB_ENTITIES )
+	{
+		pNames = s_EntitySubNames;
+		nCount = ARRAYSIZE( s_EntitySubNames );
 	}
 	else if ( m_nActiveTab == TAB_UTILITIES )
 	{
@@ -522,6 +786,12 @@ const CSpawnMenu::SpawnItem_t *CSpawnMenu::GetCurrentItems( int &outCount ) cons
 		case 4: outCount = ARRAYSIZE( s_PropsCombine );   return reinterpret_cast< const SpawnItem_t * >( s_PropsCombine );
 		}
 	case TAB_WEAPONS:
+		if ( m_nSubCategory == 1 )
+		{
+			RefreshDynamicGModSweps();
+			outCount = (int)s_DynamicSwepViews.size();
+			return outCount > 0 ? s_DynamicSwepViews.data() : NULL;
+		}
 		outCount = ARRAYSIZE( s_Weapons );
 		return reinterpret_cast< const SpawnItem_t * >( s_Weapons );
 	case TAB_NPCS:
@@ -532,11 +802,27 @@ const CSpawnMenu::SpawnItem_t *CSpawnMenu::GetCurrentItems( int &outCount ) cons
 		case 1: outCount = ARRAYSIZE( s_NpcsCombine );   return reinterpret_cast< const SpawnItem_t * >( s_NpcsCombine );
 		case 2: outCount = ARRAYSIZE( s_NpcsZombies );   return reinterpret_cast< const SpawnItem_t * >( s_NpcsZombies );
 		case 3: outCount = ARRAYSIZE( s_NpcsCreatures ); return reinterpret_cast< const SpawnItem_t * >( s_NpcsCreatures );
+		case 4:
+			RefreshDynamicGModNpcs();
+			outCount = (int)s_DynamicNpcViews.size();
+			return outCount > 0 ? s_DynamicNpcViews.data() : NULL;
 		}
 	case TAB_VEHICLES:
+		if ( m_nSubCategory == 1 )
+		{
+			RefreshDynamicGModVehicles();
+			outCount = (int)s_DynamicVehicleViews.size();
+			return outCount > 0 ? s_DynamicVehicleViews.data() : NULL;
+		}
 		outCount = ARRAYSIZE( s_Vehicles );
 		return reinterpret_cast< const SpawnItem_t * >( s_Vehicles );
 	case TAB_ENTITIES:
+		if ( m_nSubCategory == 1 )
+		{
+			RefreshDynamicGModSents();
+			outCount = (int)s_DynamicSentViews.size();
+			return outCount > 0 ? s_DynamicSentViews.data() : NULL;
+		}
 		outCount = ARRAYSIZE( s_Entities );
 		return reinterpret_cast< const SpawnItem_t * >( s_Entities );
 	case TAB_UTILITIES:
@@ -591,8 +877,9 @@ void CSpawnMenu::BuildContentGrid( int x, int y, int w, int h )
 		if ( m_nActiveTab == TAB_NPCS )
 		{
 			char npcCmd[192];
-			Q_snprintf( npcCmd, sizeof( npcCmd ), "gmod_spawn_npc %s %s",
-				items[i].cmd, s_NpcWeaponClasses[m_nNpcWeaponIdx] );
+			const char *spawnCmd = ( m_nSubCategory == 4 ) ? "gmod_spawn_lua_npc" : "gmod_spawn_npc";
+			Q_snprintf( npcCmd, sizeof( npcCmd ), "%s %s %s",
+				spawnCmd, items[i].cmd, s_NpcWeaponClasses[m_nNpcWeaponIdx] );
 			pBtn->SetCommand( npcCmd );
 		}
 		else
@@ -736,7 +1023,9 @@ void CSpawnMenu::RebuildUI( void )
 	int contentW = splitX - pad * 2;
 	int contentH = h - contentY - pad;
 
-	bool bHasSubBar = ( m_nActiveTab == TAB_PROPS || m_nActiveTab == TAB_NPCS || m_nActiveTab == TAB_UTILITIES );
+	bool bHasSubBar = ( m_nActiveTab == TAB_PROPS || m_nActiveTab == TAB_WEAPONS ||
+		m_nActiveTab == TAB_NPCS || m_nActiveTab == TAB_VEHICLES ||
+		m_nActiveTab == TAB_ENTITIES || m_nActiveTab == TAB_UTILITIES );
 	if ( bHasSubBar )
 	{
 		int subH = clamp( h / 14, 30, 42 );
@@ -771,7 +1060,7 @@ void CSpawnMenu::CloseMenu( void )
 
 void CSpawnMenu::OnKeyCodePressed( vgui::KeyCode code )
 {
-	if ( code == KEY_ESCAPE || code == KEY_Q )
+	if ( code == KEY_ESCAPE || code == KEY_U )
 	{
 		CloseMenu();
 		return;
@@ -878,4 +1167,10 @@ static ConCommand minus_menu( "-menu", CC_MinusMenu, "松开关闭 GMod 生成�
 void VGUI_CreateSpawnMenu( vgui::VPANEL parent )
 {
 	g_pSpawnMenu = new CSpawnMenu( parent );
+	if ( engine )
+	{
+		const char *bound = engine->Key_LookupBinding( "toggle_spawnmenu" );
+		if ( !bound || !bound[0] )
+			engine->ClientCmd_Unrestricted( "bind u toggle_spawnmenu\n" );
+	}
 }

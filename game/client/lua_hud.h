@@ -15,5 +15,6 @@ void LuaHudSetColor( const char *id, int r, int g, int b, int a );
 void LuaHudSetVisible( const char *id, bool visible );
 void LuaHudRemove( const char *id );
 void LuaHudClear();
+void LuaHudSetPaintCallback( void (*pfnPaint)() );
 
 #endif // LUA_HUD_H

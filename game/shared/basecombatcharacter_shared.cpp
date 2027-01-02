@@ -188,11 +188,16 @@ CBaseCombatWeapon* CBaseCombatCharacter::Weapon_OwnsThisType( const char *pszWea
 	// Check for duplicates
 	for (int i=0;i<MAX_WEAPONS;i++) 
 	{
-		if ( m_hMyWeapons[i].Get() && FClassnameIs( m_hMyWeapons[i], pszWeapon ) )
+		CBaseCombatWeapon *pWpn = m_hMyWeapons[i].Get();
+		if ( !pWpn )
+			continue;
+		if ( pWpn->GetName() && !Q_stricmp( pWpn->GetName(), pszWeapon ) && !FClassnameIs( pWpn, pszWeapon ) )
+			return pWpn;
+		if ( FClassnameIs( pWpn, pszWeapon ) )
 		{
 			// Make sure it matches the subtype
-			if ( m_hMyWeapons[i]->GetSubType() == iSubType )
-				return m_hMyWeapons[i];
+			if ( pWpn->GetSubType() == iSubType )
+				return pWpn;
 		}
 	}
 	return NULL;

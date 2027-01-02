@@ -26,7 +26,10 @@ void InstallLuaSEngCompat( lua_State *state );
 
 // Pushes the entity (as hlsbpp-style userdata) at entityIndex onto the Lua
 // stack; used by the game DLL for scripted weapon/entity `self` invocation.
-struct lua_State;
 void SEng_PushEntityByIndex( lua_State *state, int entityIndex, void *ctx );
+
+// Non-throwing check: returns CBaseEntity* if stack slot holds a CBaseEntity userdata.
+class CBaseEntity;
+CBaseEntity *SEng_TryGetEntityUserdata( lua_State *L, int idx );
 
 #endif // LUA_SEng_COMPAT_H

@@ -227,6 +227,8 @@ abstract_class CBaseFileSystem : public CTier1AppSystem< IFileSystem >
 	friend class CZipPackFileHandle;
 	friend class CPackFile;
 	friend class CZipPackFile;
+	friend class CGmaPackFileHandle;
+	friend class CGmaPackFile;
 	friend class CFileHandle;
 	friend class CFileTracker;
 	friend class CFileTracker2;
@@ -791,6 +793,7 @@ protected:
 	void						AddPackFiles( const char *pPath, const CUtlSymbol &pathID, SearchPathAdd_t addType );
 	bool						PreparePackFile( CPackFile &packfile, int offsetofpackinmetafile, int64 filelen );
 	void						AddVPKFile( const char *pPath, const char *pPathID, SearchPathAdd_t addType );
+	void						AddGmaPackFile( const char *pPath, const char *pPathID, SearchPathAdd_t addType );
 	bool						RemoveVPKFile( const char *pPath, const char *pPathID );
 
 	void						HandleOpenRegularFile( CFileOpenInfo &openInfo, bool bIsAbsolutePath );

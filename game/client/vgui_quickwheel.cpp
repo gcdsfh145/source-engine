@@ -152,22 +152,37 @@ void CQuickWheel::RebuildItems( void )
 			if ( !pWpn )
 				continue;
 			const char *cls = pWpn->GetClassname();
-			if ( !cls || !cls[0] )
+			const char *wpnName = pWpn->GetName();
+			if ( ( !cls || !cls[0] ) && ( !wpnName || !wpnName[0] ) )
 				continue;
 
+			bool bIsLuaSwep = ( wpnName && wpnName[0] && ( !cls || Q_stricmp( cls, wpnName ) != 0 ) );
 			WheelItem_t item;
-			const wchar_t *friendly = GetFriendlyWeaponName( cls );
-			if ( friendly )
+			if ( bIsLuaSwep )
 			{
-				V_wcsncpy( item.wszLabel, friendly, sizeof( item.wszLabel ) );
+				const char *printName = pWpn->GetPrintName();
+				const char *disp = ( printName && printName[0] ) ? printName : wpnName;
+				if ( Q_strnicmp( disp, "weapon_", 7 ) == 0 )
+					disp += 7;
+				V_UTF8ToUnicode( disp, item.wszLabel, sizeof( item.wszLabel ) );
+				V_UTF8ToUnicode( wpnName, item.wszSub, sizeof( item.wszSub ) );
+				Q_snprintf( item.szCmd, sizeof( item.szCmd ), "gmod_give_swep %s", wpnName );
 			}
 			else
 			{
-				const char *shortName = ( Q_strnicmp( cls, "weapon_", 7 ) == 0 ) ? ( cls + 7 ) : cls;
-				V_UTF8ToUnicode( shortName, item.wszLabel, sizeof( item.wszLabel ) );
+				const wchar_t *friendly = GetFriendlyWeaponName( cls );
+				if ( friendly )
+				{
+					V_wcsncpy( item.wszLabel, friendly, sizeof( item.wszLabel ) );
+				}
+				else
+				{
+					const char *shortName = ( Q_strnicmp( cls, "weapon_", 7 ) == 0 ) ? ( cls + 7 ) : cls;
+					V_UTF8ToUnicode( shortName, item.wszLabel, sizeof( item.wszLabel ) );
+				}
+				V_UTF8ToUnicode( cls, item.wszSub, sizeof( item.wszSub ) );
+				Q_snprintf( item.szCmd, sizeof( item.szCmd ), "use %s", cls );
 			}
-			V_UTF8ToUnicode( cls, item.wszSub, sizeof( item.wszSub ) );
-			Q_snprintf( item.szCmd, sizeof( item.szCmd ), "use %s", cls );
 			item.bActive = ( pWpn == pActive );
 			m_Items.AddToTail( item );
 		}

@@ -299,7 +299,13 @@ void CBaseCombatWeapon::Precache( void )
 	else
 	{
 		// Couldn't read data file, remove myself
-		Warning( "Error reading weapon data file for: %s\n", GetClassname() );
+		const char *pszCls = GetClassname();
+		if ( Q_stricmp( pszCls, "lua_weapon" ) != 0 &&
+		     Q_stricmp( pszCls, "weapon_toolgun" ) != 0 &&
+		     !Q_stristr( pszCls, "LuaWeaponEntity" ) )
+		{
+			Warning( "Error reading weapon data file for: %s\n", pszCls );
+		}
 		// Keep weapons usable when a MOD does not ship a matching
 		// scripts/<weapon>.txt. The client loads generic HUD icons below.
 #if defined( CLIENT_DLL )

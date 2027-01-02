@@ -11,6 +11,12 @@ class CSpawnMenu : public vgui::Frame
 	DECLARE_CLASS_SIMPLE( CSpawnMenu, vgui::Frame );
 
 public:
+	struct SpawnItem_t
+	{
+		const char *label;
+		const char *cmd;
+	};
+
 	CSpawnMenu( vgui::VPANEL parent );
 	~CSpawnMenu();
 
@@ -32,12 +38,6 @@ private:
 		TAB_ENTITIES,
 		TAB_UTILITIES,
 		TAB_COUNT
-	};
-
-	struct SpawnItem_t
-	{
-		const char *label;
-		const char *cmd;
 	};
 
 	void LayoutForScreen( void );

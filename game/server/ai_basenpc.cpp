@@ -7,6 +7,7 @@
 #include "cbase.h"
 
 #include "ai_basenpc.h"
+#include "lua_plugin_system.h"
 #include "fmtstr.h"
 #include "activitylist.h"
 #include "animation.h"
@@ -600,6 +601,8 @@ void CAI_BaseNPC::Event_Killed( const CTakeDamageInfo &info )
 	}
 
 	BaseClass::Event_Killed( info );
+
+	LuaServerPluginOnNPCKilled( this, info.GetAttacker(), info.GetInflictor() );
 
 	if ( m_bFadeCorpse )
 	{

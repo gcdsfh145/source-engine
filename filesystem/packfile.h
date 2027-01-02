@@ -274,4 +274,60 @@ protected:
 #endif
 };
 
+//-----------------------------------------------------------------------------
+// Direct Garry's Mod Workshop (.gma / GMAD) Pack File - zero disk extraction!
+//-----------------------------------------------------------------------------
+class CGmaPackFile;
+
+class CGmaPackFileHandle : public CPackFileHandle
+{
+public:
+	CGmaPackFileHandle( CGmaPackFile *pOwner, int64 nBase, unsigned int nLength, unsigned int nIndex );
+	virtual ~CGmaPackFileHandle();
+
+	virtual int Read( void *pBuffer, int nDestSize, int nBytes ) OVERRIDE;
+	virtual int Seek( int nOffset, int nWhence ) OVERRIDE;
+	virtual int Tell() OVERRIDE { return m_nFilePointer; }
+	virtual int Size() OVERRIDE { return m_nLength; }
+	virtual void SetBufferSize( int nBytes ) OVERRIDE {}
+	virtual int GetSectorSize() OVERRIDE;
+	virtual int64 AbsoluteBaseOffset() OVERRIDE { return m_nBase; }
+
+private:
+	CGmaPackFile *m_pOwner;
+	int64 m_nBase;
+	unsigned int m_nLength;
+	unsigned int m_nIndex;
+	unsigned int m_nFilePointer;
+};
+
+class CGmaPackFile : public CPackFile
+{
+public:
+	CGmaPackFile( CBaseFileSystem *fs );
+	virtual ~CGmaPackFile();
+
+	virtual CFileHandle *OpenFile( const char *pFileName, const char *pOptions = "rb" ) OVERRIDE;
+	virtual bool ContainsFile( const char *pFileName ) OVERRIDE;
+	virtual bool Prepare( int64 fileLen = -1, int64 nFileOfs = 0 ) OVERRIDE;
+	virtual bool IndexToFilename( int nIndex, char *buffer, int nBufferSize ) OVERRIDE;
+	virtual int64 GetPackFileBaseOffset() OVERRIDE { return m_nBaseOffset; }
+	virtual void GetFileAndDirLists( const char *pFindWildCard, CUtlStringList &outDirnames, CUtlStringList &outFilenames, bool bSortedOutput ) OVERRIDE;
+
+	virtual int ReadFromPack( int nIndex, void *pBuffer, int nDestBytes, int nBytes, int64 nOffset ) OVERRIDE;
+	static bool ReadCString( CBaseFileSystem *fs, FILE *fp, char *buf, int maxLen );
+
+	struct GmaEntry_t
+	{
+		CUtlString name; // normalized lowercase forward-slash path
+		int64 offset;
+		unsigned int size;
+	};
+
+private:
+	int FindEntryIndex( const char *pFileName ) const;
+	CUtlVector< GmaEntry_t > m_Entries;
+	CUtlDict< int, int > m_Lookup;
+};
+
 #endif // PACKFILE_H
