@@ -32,8 +32,15 @@ DLL_EXPORT int LauncherMain( int argc, char **argv ); // from launcher.cpp
 
 DLL_EXPORT int Java_com_valvesoftware_ValveActivity2_setenv(JNIEnv *jenv, jclass *jclass, jstring env, jstring value, jint over)
 {
-	Msg( "Java_com_valvesoftware_ValveActivity2_setenv %s=%s\n", jenv->GetStringUTFChars(env, NULL), jenv->GetStringUTFChars(value, NULL) );
-	return setenv( jenv->GetStringUTFChars(env, NULL), jenv->GetStringUTFChars(value, NULL), over );
+	if ( !env || !value )
+		return -1;
+	const char *pszEnv = jenv->GetStringUTFChars( env, NULL );
+	const char *pszVal = jenv->GetStringUTFChars( value, NULL );
+	Msg( "Java_com_valvesoftware_ValveActivity2_setenv %s=%s\n", pszEnv ? pszEnv : "", pszVal ? pszVal : "" );
+	int rc = ( pszEnv && pszEnv[0] ) ? setenv( pszEnv, pszVal ? pszVal : "", over ) : -1;
+	if ( pszEnv ) jenv->ReleaseStringUTFChars( env, pszEnv );
+	if ( pszVal ) jenv->ReleaseStringUTFChars( value, pszVal );
+	return rc;
 }
 
 DLL_EXPORT void Java_com_valvesoftware_ValveActivity2_nativeOnActivityResult()
@@ -43,35 +50,94 @@ DLL_EXPORT void Java_com_valvesoftware_ValveActivity2_nativeOnActivityResult()
 
 DLL_EXPORT void Java_com_valvesoftware_ValveActivity2_setArgs(JNIEnv *env, jclass *clazz, jstring str)
 {
-	strncpy( java_args, env->GetStringUTFChars(str, NULL), sizeof java_args );
+	java_args[0] = '\0';
+	if ( !str )
+		return;
+	const char *pszArgs = env->GetStringUTFChars( str, NULL );
+	if ( pszArgs )
+	{
+		strncpy( java_args, pszArgs, sizeof( java_args ) - 1 );
+		java_args[sizeof( java_args ) - 1] = '\0';
+		Msg( "Java_com_valvesoftware_ValveActivity2_setArgs: %s\n", java_args );
+		env->ReleaseStringUTFChars( str, pszArgs );
+	}
 }
 
 void SetLauncherArgs()
 {
-#define A(a,b) LauncherArgv[iLastArgs++] = (char*)a; \
-	LauncherArgv[iLastArgs++] = (char*)b
-#define D(a) LauncherArgv[iLastArgs++] = (char*)a
+#define D(a) do { if ( iLastArgs < 511 ) LauncherArgv[iLastArgs++] = (char*)(a); } while ( 0 )
+
+	iLastArgs = 0;
 
 	static char binPath[2048];
-	snprintf(binPath, sizeof binPath, "%s/hl2_linux", getenv("APP_DATA_PATH") );
-	D(binPath);
+	const char *pszDataPath = getenv( "APP_DATA_PATH" );
+	snprintf( binPath, sizeof( binPath ), "%s/hl2_linux", pszDataPath ? pszDataPath : "" );
+	D( binPath );
 
-	D("-nouserclip");
+	D( "-nouserclip" );
 
-	char *pch;
-
-	pch = strtok (java_args," ");
-	while (pch != NULL)
+	// Shell-like tokenizer supporting whitespace (\t\r\n ) and quoted args ("..." / '...')
+	bool bHasWindowed = false;
+	char *p = java_args;
+	while ( *p && iLastArgs < 507 )
 	{
-		LauncherArgv[iLastArgs++] = pch;
-		pch = strtok (NULL, " ");
+		while ( *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' )
+			++p;
+		if ( !*p )
+			break;
+
+		char *dst = p;
+		char *argStart = dst;
+		char quote = 0;
+		while ( *p )
+		{
+			if ( quote )
+			{
+				if ( *p == quote )
+				{
+					quote = 0;
+					++p;
+				}
+				else if ( *p == '\\' && quote == '"' && p[1] )
+				{
+					*dst++ = p[1];
+					p += 2;
+				}
+				else
+				{
+					*dst++ = *p++;
+				}
+			}
+			else if ( *p == '"' || *p == '\'' )
+			{
+				quote = *p++;
+			}
+			else if ( *p == ' ' || *p == '\t' || *p == '\r' || *p == '\n' )
+			{
+				++p;
+				break;
+			}
+			else
+			{
+				*dst++ = *p++;
+			}
+		}
+		*dst = '\0';
+
+		if ( argStart[0] )
+		{
+			if ( strcmp( argStart, "-windowed" ) == 0 || strcmp( argStart, "-sw" ) == 0 )
+				bHasWindowed = true;
+			D( argStart );
+		}
 	}
 
-	D("-fullscreen");
-	D("-nosteam");
-	D("-insecure");
+	if ( !bHasWindowed )
+		D( "-fullscreen" );
+	D( "-nosteam" );
+	D( "-insecure" );
+	LauncherArgv[iLastArgs] = NULL;
 
-#undef A
 #undef D
 }
 
